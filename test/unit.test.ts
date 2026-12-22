@@ -28,6 +28,18 @@ describe("file checks", () => {
     expect((await scanBytes("plugin", strToU8("not a zip, but long enough to look at"))).verdict).toBe("blocked");
     expect((await scanBytes("plugin", zip({ "plugin.yml": yml, "../../evil.sh": "x" }))).verdict).toBe("blocked");
   });
+  it("only trusts a bundled library when it matches the official one", async () => {
+    const lib = { "org/sqlite/util/ProcessRunner.class": "java/lang/ProcessBuilder", "org/sqlite/native/a.dll": "MZ native" };
+    const props = { "META-INF/maven/org.xerial/sqlite-jdbc/pom.properties": "version=3.46.1.3\n" };
+    const asked: string[] = [];
+    const get = async (_: string, v: string) => { asked.push(v); return zip(lib); };
+    expect((await scanBytes("plugin", zip({ "plugin.yml": yml, ...lib, ...props }), get)).verdict).toBe("clean");
+    expect(asked).toEqual(["3.46.1.3"]);
+    expect((await scanBytes("plugin", zip({ "plugin.yml": yml, ...lib, ...props }))).verdict).toBe("review");
+    expect((await scanBytes("plugin", zip({ "plugin.yml": yml, ...props, ...lib, "org/sqlite/native/a.dll": "MZ nativf" }), get)).verdict).toBe("review");
+    expect((await scanBytes("plugin", zip({ "plugin.yml": yml, ...lib, ...props, "org/sqlite/Evil.class": "java/lang/ProcessBuilder" }), get)).verdict).toBe("review");
+    expect((await scanBytes("plugin", zip({ "plugin.yml": yml, ...lib }), get)).verdict).toBe("review");
+  });
   it("checks packs", async () => {
     const meta = '{"pack":{"pack_format":46,"description":"x"}}';
     expect((await scanBytes("resourcepack", zip({ "pack.mcmeta": meta, "assets/minecraft/lang/en_us.json": "{}" }))).verdict).toBe("clean");

@@ -30,7 +30,13 @@ const SUSPICIOUS: [RegExp, string][] = [
 const PROGRAMS = /\.(exe|dll|so|dylib|bat|cmd|ps1|sh|vbs|scr|msi|com|lnk)$/i;
 const MAX_TOTAL = 120 * 1024 * 1024;
 
-export async function scanFile(type: ProjectType, src: ByteSource): Promise<ScanResult> {
+/** Gets the official jar of a library, or null. Passed in, so the checks can run without a network. */
+export type GetLibrary = (path: string, version: string) => Promise<Uint8Array | null>;
+
+/** Libraries that a lot of plugins bundle, and that would be flagged every time. */
+const LIBRARIES = [{ prefix: "org/sqlite/", maven: "org/xerial/sqlite-jdbc", version: ["META-INF/maven/org.xerial/sqlite-jdbc/pom.properties", "sqlite-jdbc.properties"] }];
+
+export async function scanFile(type: ProjectType, src: ByteSource, getLibrary?: GetLibrary): Promise<ScanResult> {
   const findings: Finding[] = [];
   const seen = new Set<string>();
   const add = (level: Finding["level"], text: string, where?: string) => {
@@ -48,7 +54,7 @@ export async function scanFile(type: ProjectType, src: ByteSource): Promise<Scan
       if (e.encrypted) add("block", "Has password-protected files", e.name);
     }
     if (total > 2 * 1024 * 1024 * 1024 || (total > 200 * 1024 * 1024 && total / src.size > 200)) add("block", "Unpacks to an unreasonable size");
-    if (type === "plugin") detected = await scanPlugin(src, entries, add);
+    if (type === "plugin") detected = await scanPlugin(src, entries, add, getLibrary);
     else await scanPack(type, src, entries, add);
   } catch (e) {
     if (!(e instanceof UserError)) throw e;
@@ -71,7 +77,7 @@ function yamlList(yml: string, key: string): string[] {
   return parts.map((x) => x.replace(/#.*/, "").trim().replace(/^["']|["']$/g, "")).filter((x) => /^[\w .-]{1,40}$/.test(x)).slice(0, 20);
 }
 
-async function scanPlugin(src: ByteSource, entries: ZipEntry[], add: Add): Promise<ScanResult["detected"]> {
+async function scanPlugin(src: ByteSource, entries: ZipEntry[], add: Add, getLibrary?: GetLibrary): Promise<ScanResult["detected"]> {
   const find = (n: string) => entries.find((e) => e.name === n);
   const detected: ScanResult["detected"] = {};
   const loaders = new Set<string>();
@@ -104,16 +110,36 @@ async function scanPlugin(src: ByteSource, entries: ZipEntry[], add: Add): Promi
 
   const latin = new TextDecoder("latin1");
   let read = 0;
+  // A name proves nothing. A file only counts as the library when its bytes match the official release.
+  const official = new Map<string, Promise<{ src: ByteSource; entries: Map<string, ZipEntry> } | null>>();
+  const isOfficial = async (e: ZipEntry): Promise<boolean> => {
+    const lib = getLibrary && LIBRARIES.find((l) => e.name.startsWith(l.prefix));
+    if (!lib) return false;
+    if (!official.has(lib.maven)) official.set(lib.maven, (async () => {
+      const props = lib.version.map(find).find((x) => x !== undefined);
+      const version = props && text(await readEntry(src, props, 64 * 1024)).match(/^version\s*=\s*([\w.-]{1,30})\s*$/m)?.[1];
+      const data = version ? await getLibrary(lib.maven, version) : null;
+      if (!data) return null;
+      const s = memorySource(data);
+      return { src: s, entries: new Map((await listZip(s)).map((x) => [x.name, x])) };
+    })().catch((err) => { console.warn("library check", lib.maven, err); return null; }));
+    const real = await official.get(lib.maven);
+    const twin = real?.entries.get(e.name);
+    if (!real || !twin || twin.size !== e.size) return false;
+    const [a, b] = await Promise.all([readEntry(src, e), readEntry(real.src, twin)]);
+    return a.length === b.length && a.every((x, i) => x === b[i]);
+  };
   for (const e of entries) {
     if (/\.(jar|zip)$/i.test(e.name)) add("review", "Has another archive inside", e.name);
-    if (PROGRAMS.test(e.name)) add("review", "Has native code or scripts inside", e.name);
+    if (PROGRAMS.test(e.name) && !(await isOfficial(e))) add("review", "Has native code or scripts inside", e.name);
     // A name ending in ".class/" is still loaded as a class by Java.
     if (!/\.class\/?$/.test(e.name)) continue;
     read += e.size;
     if (read > MAX_TOTAL || e.size > 8 * 1024 * 1024) { add("review", "Too much code to check automatically"); break; }
     const body = latin.decode(await readEntry(src, e));
     for (const [re, why] of KNOWN_BAD) if (re.test(body)) add("block", why, e.name);
-    for (const [re, why] of SUSPICIOUS) if (re.test(body)) add("review", why, e.name);
+    const risky = SUSPICIOUS.filter(([re]) => re.test(body));
+    if (risky.length && !(await isOfficial(e))) for (const [, why] of risky) add("review", why, e.name);
   }
   return detected;
 }
@@ -137,4 +163,4 @@ async function scanPack(type: ProjectType, src: ByteSource, entries: ZipEntry[],
   }
 }
 
-export const scanBytes = (type: ProjectType, data: Uint8Array) => scanFile(type, memorySource(data));
+export const scanBytes = (type: ProjectType, data: Uint8Array, getLibrary?: GetLibrary) => scanFile(type, memorySource(data), getLibrary);

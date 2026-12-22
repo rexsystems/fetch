@@ -98,6 +98,13 @@ const P = "SELECT p.*, u.username AS owner FROM projects p JOIN users u ON u.id 
 const V = `SELECT v.*, f.id AS file_id, f.name AS file_name, f.size AS file_size, f.sha512, f.r2_key, f.scan, f.scan_report
   FROM versions v LEFT JOIN files f ON f.version_id = v.id`;
 
+/** The official jar from Maven Central, to compare a bundled library with. */
+export async function mavenLibrary(path: string, version: string): Promise<Uint8Array | null> {
+  const res = await fetch(`https://repo1.maven.org/maven2/${path}/${version}/${path.split("/").pop()}-${version}.jar`);
+  if (!res.ok || Number(res.headers.get("Content-Length")) > 30 * 1024 * 1024) return null;
+  return new Uint8Array(await res.arrayBuffer());
+}
+
 export const canEdit = (p: Project, u: User | null) => !!u && (u.id === p.owner_id || u.role !== "user");
 export const canSee = (p: Project, u: User | null) => p.status === "published" || canEdit(p, u);
 
@@ -366,7 +373,7 @@ export async function storeFile(env: Env, p: Project, v: Version, name: string, 
     const src = p.type === "plugin"
       ? memorySource(new Uint8Array(await (await env.FILES.get(key))!.arrayBuffer()))
       : r2Source(env.FILES, key, size);
-    result = await scanFile(p.type, src);
+    result = await scanFile(p.type, src, mavenLibrary);
   } catch (e) {
     console.error("scan failed", e);
     result = { verdict: "review", findings: [{ level: "review", text: "The automatic check couldn't finish" }], detected: {} };
