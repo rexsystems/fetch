@@ -181,7 +181,7 @@ export async function search(env: Env, s: SearchParams): Promise<{ hits: Project
     relevance: terms.length ? "bm25(projects_fts, 0, 10, 3, 6) - ln(p.downloads + 2) / 4" : "p.downloads DESC",
     downloads: "p.downloads DESC", follows: "p.follows DESC", newest: "p.published_at DESC", updated: "p.updated_at DESC",
   };
-  const limit = Math.min(Math.max(s.limit ?? 20, 1), 100);
+  const limit = Math.min(Math.max(s.limit ?? 24, 1), 100);
   const w = where.join(" AND ");
   const total = (await env.DB.prepare(`SELECT count(*) n FROM ${from} WHERE ${w}`).bind(...args).first<number>("n")) ?? 0;
   const pages = Math.max(1, Math.ceil(total / limit));
