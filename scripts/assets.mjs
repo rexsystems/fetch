@@ -16,5 +16,5 @@ const trace = (a, ch) => a.split("/").map((row, y) => [...row.matchAll(new RegEx
 writeFileSync("dist/site/icons.svg", `<svg xmlns="http://www.w3.org/2000/svg">${art.map(([, n, a]) => `<symbol id="i-${n}" viewBox="0 0 10 10"><path d="${trace(a, "#")}"/>${a.includes("+") ? `<path d="${trace(a, "+")}" opacity=".32"/>` : ""}</symbol>`).join("")}</svg>`);
 
 const year = "  Cache-Control: public, max-age=31536000, immutable\n", day = "  Cache-Control: public, max-age=86400, stale-while-revalidate=604800\n";
-writeFileSync("dist/site/_headers", `/a/*\n${year}/fonts/*\n${year}/img/*\n${day}/favicon.svg\n${day}/icons.svg\n${day}`);
+writeFileSync("dist/site/_headers", `/a/*\n${year}/fonts/*\n${year}/img/*\n${day}/favicon.svg\n${day}/favicon.ico\n${day}/icons.svg\n${day}`);
 console.log(names, Object.fromEntries(out.map(([f, o]) => [f.split("/").pop(), `${(o.bytes / 1024).toFixed(1)} KB`])));

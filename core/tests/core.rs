@@ -163,3 +163,9 @@ fn a_full_page_is_escaped_and_quick() {
     for _ in 0..100 { std::hint::black_box(draw()); }
     println!("{} KB, {:?} for each page", html.len() / 1024, t.elapsed() / 100);
 }
+
+#[test]
+fn warming_up_draws_real_pages() {
+    assert_eq!(Kind::Plugin, project(1).kind);
+    views::warm_up();
+}

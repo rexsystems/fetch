@@ -42,11 +42,12 @@ worker = { version = "0.9", features = ["d1"] }
 opt-level = 1
 debug = false
 
+# Small beats fast here: a page takes well under a millisecond either way, and a server that just woke up has less to compile.
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
 
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = ["-O3"]
+wasm-opt = ["-Os"]

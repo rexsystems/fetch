@@ -8,6 +8,7 @@ use maud::{Markup, html};
 
 pub struct Home<'a> { pub lead: Option<&'a Project>, pub download: Option<&'a Version>, pub fresh: &'a [Project], pub popular: &'a [Project], pub trending: &'a [Project], pub tags: &'a TagMap, pub known: &'a [String], pub counts: &'a [Counted], pub signed_in: bool, pub base: &'a str }
 
+#[inline(never)]
 pub fn home(h: Home) -> Markup {
     let kinds: Vec<(Kind, i64)> = KINDS.iter().map(|k| (*k, h.counts.iter().filter(|c| c.kind == *k && c.value.is_empty()).map(|c| c.n).sum())).collect();
     let cats: Vec<&Counted> = h.counts.iter().filter(|c| !c.value.is_empty()).take(18).collect();
@@ -84,6 +85,7 @@ pub fn home(h: Home) -> Markup {
 // ---------------------------------------------------------------- search
 
 /// The address of this search with something changed.
+#[inline(never)]
 pub fn query(s: &Search, page: i64) -> String {
     let mut out = String::from("?");
     let mut add = |k: &str, v: &str| if !v.is_empty() { if out.len() > 1 { out.push('&') } out += k; out.push('='); out += &enc(v) };
@@ -96,6 +98,7 @@ pub fn query(s: &Search, page: i64) -> String {
     out
 }
 
+#[inline(never)]
 pub fn discover(s: &Search, hits: &Hits, tags: &TagMap, known: &[String], cards: bool) -> Markup {
     let at = s.kind.map_or("/search", |k| k.path());
     let noun = s.kind.map_or("projects".into(), |k| k.many().to_lowercase());
@@ -146,6 +149,7 @@ pub fn discover(s: &Search, hits: &Hits, tags: &TagMap, known: &[String], cards:
     } }
 }
 
+#[inline(never)]
 pub fn pager(page: i64, pages: i64, href: impl Fn(i64) -> String) -> Markup {
     html! { @if pages > 1 { nav.pager aria-label="Pages" { div.hotbar {
         @if page > 1 { a href=(href(page - 1)) rel="prev" aria-label="Previous page" { (i("left")) } }
@@ -156,10 +160,12 @@ pub fn pager(page: i64, pages: i64, href: impl Fn(i64) -> String) -> Markup {
 
 // ---------------------------------------------------------------- people and lists
 
+#[inline(never)]
 pub fn collection_links(lists: &[Collection]) -> Markup {
     html! { ul.lists { @for c in lists { li { a href={ "/list/" (c.id) } { (icon("save", 30)) span { b { (c.name) } (plural(c.items, "project")) (if c.public == 1 { "" } else { ", only you can see it" }) } } } } } }
 }
 
+#[inline(never)]
 pub fn user_page(who: &User, projects: &[Project], lists: &[Collection], tags: &TagMap, known: &[String], me: bool) -> Markup {
     let d = projects.iter().map(|p| p.downloads).sum::<i64>();
     html! {
@@ -172,6 +178,7 @@ pub fn user_page(who: &User, projects: &[Project], lists: &[Collection], tags: &
     }
 }
 
+#[inline(never)]
 pub fn list_page(c: &Collection, projects: &[Project], tags: &TagMap, known: &[String], me: bool) -> Markup {
     html! {
         (page_head("save", &c.name, html! { (if c.about.is_empty() { "A list" } else { &c.about }) " by " a href={ "/user/" (c.owner) } { (c.owner) } (if c.public == 1 { "" } else { ". Only you can see it." }) }, html! { @if me { button.btn type="button" data-dialog="edit-list" { "Edit list" } } }))
@@ -186,11 +193,13 @@ pub fn list_page(c: &Collection, projects: &[Project], tags: &TagMap, known: &[S
     }
 }
 
+#[inline(never)]
 pub fn following(projects: &[Project], tags: &TagMap, known: &[String]) -> Markup {
     html! { (page_head("heart", "Following", html! { "You get a notification when one of these has a new version." }, html! {}))
         div.wrap.band { @if projects.is_empty() { (lost("You aren't following anything", html! { p { "Press Follow on a project to hear about new versions." } a.btn href="/plugins" { "Look at plugins" } })) } @else { (rows(projects, tags, known, true, true, true)) } } }
 }
 
+#[inline(never)]
 pub fn lists(lists: &[Collection]) -> Markup {
     html! { (page_head("save", "Your lists", html! { "Keep the plugins for a server together, or share a set with friends." }, html! { button.btn.primary type="button" data-dialog="new-list-d" { (i("plus")) "New list" } }))
         div.wrap.band { @if lists.is_empty() { (lost("No lists yet", html! { p { "Make one here, or press the bookmark on any project." } })) } @else { (collection_links(lists)) } }
@@ -198,6 +207,7 @@ pub fn lists(lists: &[Collection]) -> Markup {
     }
 }
 
+#[inline(never)]
 pub fn notifications(items: &[Note]) -> Markup {
     let ic = |k: &str| match k { "version" => "down", "approved" => "check", "changes" => "flag", "suggestion" => "link", "invite" => "team", _ => "bell" };
     html! { (page_head("bell", "Notifications", html! { "New versions of what you follow, and news about your own projects." }, html! {}))
@@ -205,6 +215,7 @@ pub fn notifications(items: &[Note]) -> Markup {
             @else { ul.news { @for n in items { li class=[(n.seen == 0).then_some("fresh")] { a href=(n.url) { (icon(ic(&n.kind), 30)) span { b { (n.title) } (n.body) } time datetime=(iso(n.created_at)) { (ago(n.created_at)) } } } } } } } }
 }
 
+#[inline(never)]
 pub fn error_page(status: u16, msg: &str) -> Markup {
     let title = match status { 404 => "Rex couldn't find that", 500.. => "Something broke", _ => "That didn't work" };
     html! { div.wrap.band.error-page { div.lost { (rex("lost")) div { h1 { (title) } p { (msg) } div.buttons { a.btn.primary href="/" { "Go to the front page" } a.btn href="/search" { "Search instead" } } } } } }

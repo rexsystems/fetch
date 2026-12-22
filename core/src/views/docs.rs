@@ -7,6 +7,7 @@ use maud::{Markup, html};
 
 fn doc(ic: &str, title: &str, lead: &str, body: Markup) -> Markup { html! { (page_head(ic, title, html! { (lead) }, html! {})) div.wrap.doc { (body) } } }
 
+#[inline(never)]
 pub fn connect(base: &str, user: Option<&User>) -> Markup {
     doc("link", "Connect your AI", "It can search projects, write your page, make versions and send files. Everything it makes is a private draft until you publish it.", html! {
         (copy(&format!("{base}/mcp")))
@@ -25,6 +26,7 @@ pub fn connect(base: &str, user: Option<&User>) -> Markup {
 }
 fn table(head: &[&str; 2], rows: &[(&str, &str)]) -> Markup { html! { div.table tabindex="0" { table { thead { tr { @for h in head { th scope="col" { (h) } } } } tbody { @for (a, b) in rows { tr { td { code { (a) } } td { (b) } } } } } } } }
 
+#[inline(never)]
 pub fn rules() -> Markup {
     doc("shield", "Rules", "Short, because there are only a few.", html! {
         h2 { "Share what's yours" } p { "Upload things you made, or that you clearly have the right to share. Leaked or cracked paid work gets removed, and so does the account." }
@@ -40,6 +42,7 @@ pub fn rules() -> Markup {
     })
 }
 
+#[inline(never)]
 pub fn privacy() -> Markup {
     doc("protection", "What we keep about you", "Not much. We don't ask for your email or real name.", html! {
         h2 { "Your account" } p { "Your username, a scrambled version of your password, what you publish, follow and put in lists, and any reports you send. For each device you're logged in on we keep its browser and system name, so you can recognise it in Settings." }
@@ -84,6 +87,7 @@ pub const ENDPOINTS: &[Endpoint] = &[
     e("Remove", "DELETE", "/project/{project}", "delete", "Delete a project and its files", ""),
 ];
 
+#[inline(never)]
 pub fn api(base: &str, signed_in: bool) -> Markup {
     let groups = ENDPOINTS.iter().fold(vec![], |mut g: Vec<&str>, e| { if !g.contains(&e.group) { g.push(e.group) } g });
     doc("code", "API", "Reading public projects needs no key. Everything answers in JSON, and works from the browser.", html! {

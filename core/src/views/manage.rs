@@ -8,6 +8,7 @@ use crate::scan::Level;
 use crate::util::*;
 use maud::{Markup, PreEscaped, html};
 
+#[inline(never)]
 fn ai_fields(on: &str, note: &str) -> Markup {
     html! {
         fieldset.field { legend { "Was AI used to make it?" } p.hint { "Any answer is fine here. It just has to be true." }
@@ -17,6 +18,7 @@ fn ai_fields(on: &str, note: &str) -> Markup {
     }
 }
 
+#[inline(never)]
 pub fn findings(v: &Version) -> Markup {
     let scan = v.scan.as_deref().unwrap_or("pending");
     html! { @if v.file_id.is_some() { div.scan {
@@ -56,6 +58,7 @@ fn changes(p: &Project, tags: &Tags, d: &ProjectPatch) -> Vec<(&'static str, Str
 
 pub struct Manage<'a> { pub p: &'a Project, pub versions: &'a [Version], pub shots: &'a [Shot], pub tags: &'a Tags, pub days: &'a [Day], pub members: &'a [Member], pub user: &'a User, pub base: &'a str }
 
+#[inline(never)]
 pub fn manage(m: Manage) -> Markup {
     let p = m.p;
     let at = format!("/manage/{}", p.id);
@@ -122,6 +125,7 @@ pub fn manage(m: Manage) -> Markup {
 }
 
 /// Versions of the game, with each big release as a group you can pick in one go.
+#[inline(never)]
 fn game_picker(known: &[String], on: &[String]) -> Markup {
     let base = |v: &str| v.split('.').take(2).collect::<Vec<_>>().join(".");
     let mut groups: Vec<(String, Vec<&String>)> = vec![];
@@ -132,6 +136,7 @@ fn game_picker(known: &[String], on: &[String]) -> Markup {
     } } button.btn.small type="button" data-older { "Show older versions" } } }
 }
 
+#[inline(never)]
 pub fn version_form(p: &Project, v: Option<&Version>, known: &[String]) -> Markup {
     let at = format!("/manage/{}/versions", p.id);
     let games = v.map(|v| v.games()).unwrap_or_default();
@@ -160,6 +165,7 @@ pub fn version_form(p: &Project, v: Option<&Version>, known: &[String]) -> Marku
     } }
 }
 
+#[inline(never)]
 pub fn new_project(kind: Option<Kind>) -> Markup {
     html! { div.wrap.slim { h1 { "New project" }
         ul.ways { @for (href, ic, t, d) in [("/import", "code", "From GitHub", "We read your README and newest release."), ("/settings#modrinth", "down", "From Modrinth", "Bring over projects from your own account."), ("/connect", "link", "With your AI", "It writes the draft, you check it.")] { li { a href=(href) { (icon(ic, 40)) span { b { (t) } (d) } } } } }
@@ -174,6 +180,7 @@ pub fn new_project(kind: Option<Kind>) -> Markup {
     } }
 }
 
+#[inline(never)]
 pub fn import(jobs: &[Job]) -> Markup {
     let word = |s: &str| match s { "waiting" => "Waiting", "running" => "Fetching", "done" => "Done", _ => "Didn't work" };
     let busy = jobs.iter().any(|j| j.status == "waiting" || j.status == "running");
@@ -189,6 +196,7 @@ pub fn import(jobs: &[Job]) -> Markup {
 }
 
 /// Answers one question: how many people downloaded this each day?
+#[inline(never)]
 pub fn day_chart(days: &[Day]) -> Markup {
     let (top, sum) = (days.iter().map(|d| d.downloads).max().unwrap_or(0), days.iter().map(|d| d.downloads).sum::<i64>());
     if sum == 0 { return html! { div.chart-empty { (icon("chart", 40)) p { "No downloads in the last " (days.len()) " days. The chart starts with the first one." } } } }
@@ -201,12 +209,14 @@ pub fn day_chart(days: &[Day]) -> Markup {
         div.axis aria-hidden="true" { span { (short_date(days[0].day)) } span { (short_date(days[days.len() - 1].day)) } } } }
 }
 
+#[inline(never)]
 fn mine(list: &[&Project], me: &str) -> Markup {
     html! { ul.rows { @for p in list { li.row { (project_icon(p, Pic::M, false)) div.row-main { h3 { a.cover href={ "/manage/" (p.id) } data-project { (p.title) } } @if p.owner_id != me { p.by { "by " (p.owner) } } p.sum { (p.summary) }
         div.tags { (status_tag(&p.status)) @if p.pending.is_some() { span.tag.tag-review { "Your AI suggests changes" } } @if p.created_via == "mcp" && p.status == "draft" { span.tag { "Drafted by your AI" } } @if p.ai_stated == 0 { span.tag.tag-review { "Say if AI was used" } } (ai_tag(p)) } }
         div.row-end { dl.stats { (stat("down", "Downloads", &count(p.downloads))) (stat("clock", "Updated", &ago(p.updated_at))) } } } } } }
 }
 
+#[inline(never)]
 pub fn dashboard(projects: &[Project], days: &[Day], me: &User) -> Markup {
     let (live, open): (Vec<&Project>, Vec<&Project>) = projects.iter().partition(|p| p.public() && p.pending.is_none() && p.ai_stated == 1);
     let unstated = projects.iter().filter(|p| p.ai_stated == 0 && p.owner_id == me.id).count();
@@ -223,6 +233,7 @@ pub fn dashboard(projects: &[Project], days: &[Day], me: &User) -> Markup {
 }
 
 /// A README badge in Fetch's own look.
+#[inline(never)]
 pub fn badge(label: &str, value: &str) -> String {
     let w = |s: &str| (s.chars().count() as f64 * 7.4).ceil() as i64 + 20;
     let (a, b) = (w(label), w(value));

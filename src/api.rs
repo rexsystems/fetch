@@ -2,7 +2,7 @@
 use crate::auth::{Caller, from_key};
 use crate::core::*;
 use crate::projects::*;
-use crate::web::{Cx, body_bytes, content_length, read_search};
+use crate::web::{Cx, apart, body_bytes, content_length, read_search};
 use crate::{mcp, q};
 use fetch_core::catalog::Kind;
 use fetch_core::model::*;
@@ -69,35 +69,35 @@ pub async fn handle(cx: &Cx, req: &mut Request) -> Res<Response> {
     match (cx.method.clone(), seg) {
         (_, []) if get => ok(json!({ "name": "Fetch", "docs": format!("{}/api", c.base), "openapi": format!("{}/api/v1/openapi.json", c.base) })),
         (_, ["openapi.json"]) if get => ok(docs::openapi(&c.base)),
-        (_, ["search"]) if get => {
+        (_, ["search"]) if get => apart(async {
             let mut s = read_search(q, q.get("type"), ["category", "loader", "version"]);
             s.limit = q.get("limit").parse().unwrap_or(20);
             let r = search(c, &s).await?;
             ok(json!({ "total": r.total, "page": r.page, "pages": r.pages, "projects": many(c, &r.list).await? }))
-        }
-        (_, ["projects"]) if get => {
+        }).await,
+        (_, ["projects"]) if get => apart(async {
             let ids = q.all("ids");
             if ids.is_empty() || ids.len() > 100 { return stop(400, "Send 1 to 100 ids or slugs in \"ids\".") }
             let list: Vec<Project> = q!(c, format!("SELECT {CARD} FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.status = 'published' AND (p.id IN (SELECT value FROM json_each(?1)) OR p.slug IN (SELECT value FROM json_each(?1)))"), serde_json::to_string(&ids)?).all().await?;
             ok(json!(many(c, &list).await?))
-        }
+        }).await,
         (_, ["tags"]) if get => ok(mcp::options(&games(c).await?)),
-        (_, ["stats"]) if get => {
+        (_, ["stats"]) if get => apart(async {
             let n: Value = q!(c, "SELECT (SELECT count(*) FROM projects WHERE status = 'published') AS projects, (SELECT count(*) FROM versions WHERE status = 'published') AS versions, (SELECT COALESCE(sum(downloads), 0) FROM projects WHERE status = 'published') AS downloads, (SELECT count(DISTINCT owner_id) FROM projects WHERE status = 'published') AS authors").one().await?.unwrap_or(Value::Null);
             ok(n)
-        }
-        (_, ["user", name]) if get => {
+        }).await,
+        (_, ["user", name]) if get => apart(async {
             let Some(w) = user_row(c, "u.username = ? AND u.banned = 0", name)?.one::<User>().await? else { return stop(404, "There's nobody here with that name.") };
             ok(json!({ "username": w.username, "bio": w.bio, "avatar": w.avatar_key.map(|k| format!("{}/{k}", c.base)), "joined_at": iso(w.created_at), "url": format!("{}/user/{}", c.base, w.username), "projects": many(c, &projects_of(c, &w.id, false).await?).await? }))
-        }
-        (_, ["list", id]) if get => { let l = get_list(c, id, gate.who()).await?; ok(json!({ "id": l.id, "name": l.name, "about": l.about, "owner": l.owner, "projects": many(c, &list_projects(c, &l.id).await?).await? })) }
+        }).await,
+        (_, ["list", id]) if get => apart(async { let l = get_list(c, id, gate.who()).await?; ok(json!({ "id": l.id, "name": l.name, "about": l.about, "owner": l.owner, "projects": many(c, &list_projects(c, &l.id).await?).await? })) }).await,
 
-        (_, ["file", hash]) if get => {
+        (_, ["file", hash]) if get => apart(async {
             let col = match hash.len() { 128 => "sha512", 40 => "sha1", _ => return stop(400, "Send the SHA-512 or SHA-1 of the file, in hex.") };
             let id: Option<String> = q!(c, format!("SELECT v.id FROM files f JOIN versions v ON v.id = f.version_id JOIN projects p ON p.id = v.project_id WHERE f.{col} = ? AND v.status = 'published' AND p.status = 'published' LIMIT 1"), hash.to_lowercase()).value("id").await?;
             match id { Some(id) => ok(version(c, &get_version(c, &id).await?)), None => stop(404, "No public file has that hash.") }
-        }
-        (Method::Post, ["updates"]) => {
+        }).await,
+        (Method::Post, ["updates"]) => apart(async {
             #[derive(Deserialize)] struct A { hashes: Vec<String>, #[serde(default)] loaders: Vec<String>, #[serde(default)] game_versions: Vec<String> }
             #[derive(Deserialize)] struct Hit { hash: String, project_id: String }
             let a: A = read(req).await?;
@@ -110,48 +110,48 @@ pub async fn handle(cx: &Cx, req: &mut Request) -> Res<Response> {
             let mut out = serde_json::Map::new();
             for h in hits { if let Some(v) = all.iter().find(|v| v.project_id == h.project_id && fits(v)) { out.insert(h.hash, version(c, v)); } }
             ok(Value::Object(out))
-        }
+        }).await,
 
-        (_, ["me"]) if get => { let u = gate.need("read")?; ok(json!({ "id": u.id, "username": u.username, "bio": u.bio, "scopes": gate.0.as_ref().map(|k| k.scopes.split(' ').collect::<Vec<_>>()) })) }
-        (_, ["me", "projects"]) if get => { let u = gate.need("read")?; ok(json!(many(c, &projects_of(c, &u.id, true).await?).await?)) }
-        (_, ["me", "notifications"]) if get => { let u = gate.need("read")?; ok(json!(notes(c, &u.id).await?.iter().map(|n| json!({ "kind": n.kind, "title": n.title, "body": n.body, "url": format!("{}{}", c.base, n.url), "seen": n.seen == 1, "created_at": iso(n.created_at) })).collect::<Vec<_>>())) }
+        (_, ["me"]) if get => apart(async { let u = gate.need("read")?; ok(json!({ "id": u.id, "username": u.username, "bio": u.bio, "scopes": gate.0.as_ref().map(|k| k.scopes.split(' ').collect::<Vec<_>>()) })) }).await,
+        (_, ["me", "projects"]) if get => apart(async { let u = gate.need("read")?; ok(json!(many(c, &projects_of(c, &u.id, true).await?).await?)) }).await,
+        (_, ["me", "notifications"]) if get => apart(async { let u = gate.need("read")?; ok(json!(notes(c, &u.id).await?.iter().map(|n| json!({ "kind": n.kind, "title": n.title, "body": n.body, "url": format!("{}{}", c.base, n.url), "seen": n.seen == 1, "created_at": iso(n.created_at) })).collect::<Vec<_>>())) }).await,
 
-        (Method::Post, ["project"]) => { let u = gate.need("drafts")?; let p = create_project(c, u, read(req).await?, Via::Api).await?; json(201, &with_edit(c, &p, project(c, &p, Some(&tags_of(c, &p).await?), true))) }
-        (_, ["project", r]) if get => { let p = get_project(c, r, gate.who()).await?; ok(project(c, &p, Some(&tags_of(c, &p).await?), true)) }
-        (Method::Patch, ["project", r]) => {
+        (Method::Post, ["project"]) => apart(async { let u = gate.need("drafts")?; let p = create_project(c, u, read(req).await?, Via::Api).await?; json(201, &with_edit(c, &p, project(c, &p, Some(&tags_of(c, &p).await?), true))) }).await,
+        (_, ["project", r]) if get => apart(async { let p = get_project(c, r, gate.who()).await?; ok(project(c, &p, Some(&tags_of(c, &p).await?), true)) }).await,
+        (Method::Patch, ["project", r]) => apart(async {
             let p = own_project(c, r, gate.need("drafts")?).await?;
             if !p.open() { gate.need("publish")?; }
             update_project(c, &p, read(req).await?, Via::Api).await?;
             let p = get_project(c, &p.id, gate.0.as_ref().map(|k| &k.user)).await?;
             ok(project(c, &p, Some(&tags_of(c, &p).await?), true))
-        }
-        (Method::Delete, ["project", r]) => { let u = gate.need("delete")?; let p = own_project(c, r, u).await?; owner_only(&p, u)?; delete_project(c, &p).await?; ok(json!({ "ok": true })) }
-        (Method::Put, ["project", r, "icon"]) => { let p = own_project(c, r, gate.need("drafts")?).await?; if !p.open() { gate.need("publish")?; } set_icon(c, &p, body_bytes(cx, req).await?, Via::Api).await?; ok(json!({ "ok": true })) }
-        (Method::Put, ["project", r, "gallery"]) => { let p = own_project(c, r, gate.need("drafts")?).await?; if !p.open() { gate.need("publish")?; } add_shot(c, &p, body_bytes(cx, req).await?, q.get("title"), Via::Api).await?; ok(json!({ "ok": true })) }
-        (Method::Post, ["project", r, "publish"]) => { let u = gate.need("publish")?; let p = own_project(c, r, u).await?; ok(json!({ "status": submit_project(c, u, &p).await? })) }
-        (Method::Put | Method::Delete, ["project", r, "follow"]) => { let u = gate.need("social")?; let on = cx.method == Method::Put; set_follow(c, u, &get_project(c, r, Some(u)).await?, on).await?; ok(json!({ "following": on })) }
-        (_, ["project", r, "downloads"]) if get => {
+        }).await,
+        (Method::Delete, ["project", r]) => apart(async { let u = gate.need("delete")?; let p = own_project(c, r, u).await?; owner_only(&p, u)?; delete_project(c, &p).await?; ok(json!({ "ok": true })) }).await,
+        (Method::Put, ["project", r, "icon"]) => apart(async { let p = own_project(c, r, gate.need("drafts")?).await?; if !p.open() { gate.need("publish")?; } set_icon(c, &p, body_bytes(cx, req).await?, Via::Api).await?; ok(json!({ "ok": true })) }).await,
+        (Method::Put, ["project", r, "gallery"]) => apart(async { let p = own_project(c, r, gate.need("drafts")?).await?; if !p.open() { gate.need("publish")?; } add_shot(c, &p, body_bytes(cx, req).await?, q.get("title"), Via::Api).await?; ok(json!({ "ok": true })) }).await,
+        (Method::Post, ["project", r, "publish"]) => apart(async { let u = gate.need("publish")?; let p = own_project(c, r, u).await?; ok(json!({ "status": submit_project(c, u, &p).await? })) }).await,
+        (Method::Put | Method::Delete, ["project", r, "follow"]) => apart(async { let u = gate.need("social")?; let on = cx.method == Method::Put; set_follow(c, u, &get_project(c, r, Some(u)).await?, on).await?; ok(json!({ "following": on })) }).await,
+        (_, ["project", r, "downloads"]) if get => apart(async {
             let p = own_project(c, r, gate.need("read")?).await?;
             ok(json!(fill_days(days_query(c, "= ?", &p.id)?.all().await?).iter().map(|d| json!({ "day": &iso(d.day * DAY)[..10], "downloads": d.downloads })).collect::<Vec<_>>()))
-        }
-        (_, ["project", r, "versions"]) if get => {
+        }).await,
+        (_, ["project", r, "versions"]) if get => apart(async {
             let p = get_project(c, r, gate.who()).await?;
             let (l, g, ch) = (q.all("loader"), q.all("version"), q.get("channel"));
             let list = versions(c, &p, gate.who()).await?;
             ok(json!(list.iter().filter(|v| (l.is_empty() || v.loaders().iter().any(|x| l.contains(x))) && (g.is_empty() || v.games().iter().any(|x| g.contains(x))) && (ch.is_empty() || v.channel == ch)).map(|v| version(c, v)).collect::<Vec<_>>()))
-        }
-        (Method::Post, ["project", r, "version"]) => { let p = own_project(c, r, gate.need("drafts")?).await?; json(201, &version(c, &create_version(c, &p, read(req).await?, Via::Api).await?)) }
+        }).await,
+        (Method::Post, ["project", r, "version"]) => apart(async { let p = own_project(c, r, gate.need("drafts")?).await?; json(201, &version(c, &create_version(c, &p, read(req).await?, Via::Api).await?)) }).await,
         (Method::Put | Method::Post, ["project", r, "release"]) => release(cx, req, &gate, r).await,
 
-        (_, ["version", id]) if get => { let v = get_version(c, id).await?; let p = get_project(c, &v.project_id, gate.who()).await?; if !v.public() && !can_edit(&p, gate.who()) { return stop(404, "There's no version here.") } ok(version(c, &v)) }
-        (Method::Patch, ["version", id]) => { let (p, v) = own_version(c, id, gate.need("drafts")?).await?; if !v.open() { gate.need("publish")?; } update_version(c, &p, &v, read(req).await?, Via::Api).await?; ok(version(c, &get_version(c, id).await?)) }
-        (Method::Put, ["version", id, "file"]) => {
+        (_, ["version", id]) if get => apart(async { let v = get_version(c, id).await?; let p = get_project(c, &v.project_id, gate.who()).await?; if !v.public() && !can_edit(&p, gate.who()) { return stop(404, "There's no version here.") } ok(version(c, &v)) }).await,
+        (Method::Patch, ["version", id]) => apart(async { let (p, v) = own_version(c, id, gate.need("drafts")?).await?; if !v.open() { gate.need("publish")?; } update_version(c, &p, &v, read(req).await?, Via::Api).await?; ok(version(c, &get_version(c, id).await?)) }).await,
+        (Method::Put, ["version", id, "file"]) => apart(async {
             let (p, v) = own_version(c, id, gate.need("drafts")?).await?;
             let r = upload(cx, req, &p, &v, q.get("name")).await?;
             ok(json!({ "check": r.verdict, "findings": r.findings, "detected": r.detected }))
-        }
-        (Method::Post, ["version", id, "publish"]) => { let u = gate.need("publish")?; let (p, v) = own_version(c, id, u).await?; ok(json!({ "status": submit_version(c, u, &p, &v).await? })) }
-        (Method::Delete, ["version", id]) => { let (p, v) = own_version(c, id, gate.need("delete")?).await?; delete_version(c, &p, &v).await?; ok(json!({ "ok": true })) }
+        }).await,
+        (Method::Post, ["version", id, "publish"]) => apart(async { let u = gate.need("publish")?; let (p, v) = own_version(c, id, u).await?; ok(json!({ "status": submit_version(c, u, &p, &v).await? })) }).await,
+        (Method::Delete, ["version", id]) => apart(async { let (p, v) = own_version(c, id, gate.need("delete")?).await?; delete_version(c, &p, &v).await?; ok(json!({ "ok": true })) }).await,
         _ => stop(404, format!("There's nothing at this address. The guide is at {}/api", c.base)),
     }
 }

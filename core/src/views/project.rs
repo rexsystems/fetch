@@ -13,6 +13,7 @@ pub struct Page<'a> {
     pub lists: &'a [Collection], pub more: &'a [Project], pub alike: &'a [Project], pub members: &'a [Member], pub needs: &'a [Need], pub notes: &'a [(String, String)],
 }
 
+#[inline(never)]
 fn version_list(d: &Page) -> Markup {
     let p = d.p;
     let loaders: Vec<String> = p.kind.loaders().iter().filter(|l| d.versions.iter().any(|v| v.loaders().iter().any(|x| x == *l))).map(|s| s.to_string()).collect();
@@ -33,6 +34,7 @@ fn version_list(d: &Page) -> Markup {
     }
 }
 
+#[inline(never)]
 pub fn page(d: Page) -> Markup {
     let p = d.p;
     let url = p.url();
@@ -126,6 +128,7 @@ pub fn page(d: Page) -> Markup {
     }
 }
 
+#[inline(never)]
 fn get_dialog(d: &Page, public: &[&Version], latest: &Version) -> Markup {
     let p = d.p;
     let data: Vec<_> = public.iter().map(|v| json!({ "n": v.number, "c": v.channel, "l": v.loaders(), "g": v.games(), "u": v.dl(), "s": size(v.file_size.unwrap_or(0)) })).collect();

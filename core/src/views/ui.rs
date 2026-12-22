@@ -13,6 +13,7 @@ impl Pic {
 }
 pub fn media(key: &str) -> String { format!("/{key}") }
 
+#[inline(never)]
 pub fn project_icon(p: &Project, size: Pic, eager: bool) -> Markup {
     let (px, id) = (size.px(), size.id());
     match &p.icon_key {
@@ -21,11 +22,13 @@ pub fn project_icon(p: &Project, size: Pic, eager: bool) -> Markup {
     }
 }
 /// The project's own icon again, blown up until its pixels show. It colors a card or a page with something that belongs to that project.
+#[inline(never)]
 pub fn art(p: &Project, eager: bool) -> Markup {
     html! { span class={ "art tone-" (tone(&p.title)) } aria-hidden="true" {
         @if let Some(k) = &p.icon_key { img src=(media(k)) alt="" width="256" height="256" loading=[(!eager).then_some("lazy")] decoding="async"; } @else { (icon(p.kind.id(), 200)) }
     } }
 }
+#[inline(never)]
 pub fn avatar(name: &str, key: Option<&str>, size: Pic) -> Markup {
     let (px, id) = (size.px(), size.id());
     match key {
@@ -35,9 +38,11 @@ pub fn avatar(name: &str, key: Option<&str>, size: Pic) -> Markup {
 }
 
 pub fn ai_tag(p: &Project) -> Markup { html! { @if p.ai_stated == 1 && p.ai != "none" { span class={ "tag tag-ai-" (p.ai) } { (ai(&p.ai)) } } } }
+#[inline(never)]
 pub fn status_tag(s: &str) -> Markup {
     html! { span class={ "tag tag-" (s) } { (match s { "draft" => "Draft", "review" => "In review", "published" => "Public", _ => "Needs changes" }) } }
 }
+#[inline(never)]
 pub fn channel_mark(v: &Version) -> Markup {
     let c = channel(&v.channel);
     html! { span class={ "channel channel-" (v.channel) } data-tip=(c) { span aria-hidden="true" { (&c[..1]) } span.sr { (c) } } }
@@ -45,6 +50,7 @@ pub fn channel_mark(v: &Version) -> Markup {
 pub fn stat(ic: &str, label: &str, v: &str) -> Markup { html! { div { dt { (i(ic)) span.sr { (label) } } dd { (v) } } } }
 pub fn stats(p: &Project) -> Markup { html! { dl.stats { (stat("down", "Downloads", &count(p.downloads))) (stat("heart", "Followers", &count(p.follows))) (stat("clock", "Updated", &ago(p.updated_at))) } } }
 
+#[inline(never)]
 pub fn works_text(loaders: &[String], games: &[String], known: &[String], max: usize) -> String {
     let g = compact(games, known);
     let mut s = loaders.iter().map(|l| loader(l)).collect::<Vec<_>>().join(", ");
@@ -55,6 +61,7 @@ pub fn works_text(loaders: &[String], games: &[String], known: &[String], max: u
     }
     s
 }
+#[inline(never)]
 pub fn works(t: Option<&Tags>, known: &[String], max: usize) -> Markup {
     let s = t.map(|t| works_text(&t.loader, &t.game, known, max)).unwrap_or_default();
     html! { @if !s.is_empty() { p.works { (s) } } }
@@ -62,6 +69,7 @@ pub fn works(t: Option<&Tags>, known: &[String], max: usize) -> Markup {
 pub fn category_tag(k: Kind, c: &str) -> Markup { html! { (icon(c, 10)) (k.category(c).unwrap_or(c)) } }
 
 pub struct Row<'a> { pub tags: Option<&'a Tags>, pub known: &'a [String], pub show_kind: bool, pub h2: bool, pub action: Option<Markup> }
+#[inline(never)]
 pub fn project_row(p: &Project, r: Row) -> Markup {
     let title = html! { a.cover href=(p.url()) data-project { (p.title) } };
     html! { li.row {
@@ -80,16 +88,19 @@ pub fn project_row(p: &Project, r: Row) -> Markup {
         div.row-end { (stats(p)) @if let Some(a) = r.action { (a) } }
     } }
 }
+#[inline(never)]
 pub fn rows(list: &[Project], tags: &TagMap, known: &[String], cards: bool, show_kind: bool, h2: bool) -> Markup {
     html! { ul class=(if cards { "rows cards" } else { "rows" }) data-rows { @for p in list { (project_row(p, Row { tags: tags.get(&p.id), known, show_kind, h2, action: None })) } } }
 }
 
 pub fn copy(text: &str) -> Markup { html! { span.copy { code { (text) } button.btn.small type="button" data-copy=(text) { (i("copy")) span aria-live="polite" { "Copy" } } } } }
+#[inline(never)]
 pub fn field(label: &str, id: &str, hint: &str, control: Markup) -> Markup {
     html! { div.field { label for=(id) { (label) } @if !hint.is_empty() { p.hint id={ (id) "-h" } { (hint) } } (control) } }
 }
 pub fn notice(kind: &str, body: Markup) -> Markup { html! { div class={ "notice notice-" (kind) } role=(if kind == "bad" { "alert" } else { "status" }) { (body) } } }
 /// A dropdown. It is a plain select until app.js puts the site's own menu on it, so it works either way.
+#[inline(never)]
 pub fn select<'a>(id: &str, name: &str, options: impl IntoIterator<Item = (&'a str, &'a str)>, on: &str) -> Markup {
     html! { span.pick { select id=(id) name=(name) { @for (v, l) in options { option value=(v) selected[v == on] { (l) } } } } }
 }
@@ -97,20 +108,24 @@ pub fn check(name: &str, value: &str, on: bool, body: Markup) -> Markup { html! 
 pub fn radio(name: &str, value: &str, on: bool, body: Markup) -> Markup { html! { label.check { input type="radio" name=(name) value=(value) checked[on] required; (body) } } }
 
 /// Rex himself. The picture sits still; public/rex.js wakes him up.
+#[inline(never)]
 pub fn rex(mood: &str) -> Markup {
     html! { button.rex type="button" data-rex=(mood) aria-label="Rex, a big brown and white dog. Pet him" { img src="/img/rex.png" alt="" width="144" height="152" fetchpriority=[(mood == "hero").then_some("high")]; } }
 }
 /// Rex turns up when something can't be found.
 pub fn lost(title: &str, body: Markup) -> Markup { html! { div.lost { (rex("lost")) div { h2 { (title) } (body) } } } }
+#[inline(never)]
 pub fn dialog(id: &str, title: &str, body: Markup) -> Markup {
     html! { dialog id=(id) aria-labelledby={ (id) "-t" } {
         div.dialog-head { h2 id={ (id) "-t" } { (title) } form method="dialog" { button.btn.square.ghost type="submit" aria-label="Close" { (i("close")) } } }
         (body)
     } }
 }
+#[inline(never)]
 pub fn page_head(ic: &str, title: &str, lead: Markup, end: Markup) -> Markup {
     html! { div.page-head { div.wrap { (icon(ic, 70)) div { h1 { (title) } p { (lead) } } (end) } } }
 }
+#[inline(never)]
 pub fn search_box(id: &str, placeholder: &str) -> Markup {
     html! { div.suggest-wrap data-suggest {
         input id=(id) name="q" type="search" placeholder=(placeholder) autocomplete="off" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls={ (id) "-list" };
@@ -132,6 +147,7 @@ const NAV: [(&str, &str, &str); 7] = [
     ("connect", "/connect", "Connect AI"),
 ];
 
+#[inline(never)]
 pub fn layout(l: &Look, m: Meta, body: Markup) -> String {
     let user = l.user.as_ref();
     let current = |k| (m.current == k).then_some("page");

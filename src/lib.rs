@@ -13,6 +13,9 @@ use crate::core::{Core, Oops};
 pub use heavy::Heavy;
 use worker::*;
 
+#[event(start)]
+fn start() { fetch_core::views::warm_up() }
+
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> { web::serve(req, env, ctx).await }
 

@@ -15,10 +15,12 @@ impl Auth {
 
 /// Cloudflare Turnstile: checks that a person is there, usually without asking anything.
 fn turnstile(sitekey: &str, action: &str) -> Markup { html! { @if !sitekey.is_empty() { div.cf-turnstile data-sitekey=(sitekey) data-action=(action) data-theme="auto" data-size="flexible" {} } } }
+#[inline(never)]
 fn secret(id: &str, name: &str, new: bool) -> Markup {
     html! { span.reveal { input id=(id) name=(name) type="password" aria-label=[matches!(id, "dp" | "tp").then_some("Your password")] required minlength=(if new { "10" } else { "1" }) maxlength="200" autocomplete=(if new { "new-password" } else { "current-password" }); button type="button" data-reveal=(id) aria-pressed="false" { "Show" } } }
 }
 
+#[inline(never)]
 pub fn auth(mode: Auth, next: &str, username: &str, sitekey: &str) -> Markup {
     let q = if next.is_empty() { String::new() } else { format!("?next={}", enc(next)) };
     html! { div.wrap.auth {
@@ -41,6 +43,7 @@ pub fn auth(mode: Auth, next: &str, username: &str, sitekey: &str) -> Markup {
     } }
 }
 
+#[inline(never)]
 pub fn second_step(ticket: &str, next: &str) -> Markup {
     html! { div.wrap.slim { h1 { "Enter your code" } p { "Open your authenticator app and type the six digits it shows for Fetch." }
         form.stack method="post" action={ "/login/code?next=" (enc(next)) } data-hard { input type="hidden" name="ticket" value=(ticket); (field("Code", "code", "", html! { input.code id="code" name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" autofocus; })) button.btn.primary type="submit" { "Log in" } }
@@ -48,10 +51,12 @@ pub fn second_step(ticket: &str, next: &str) -> Markup {
     } }
 }
 
+#[inline(never)]
 pub fn recovery(code: &str, next: &str) -> Markup {
     html! { div.wrap.slim { h1 { "Save your recovery code" } p { "We don't have your email, so this code is the only way back in if you forget your password. It's shown once." } (copy(code)) a.btn.primary href=(next) data-hard { "I've saved it" } } }
 }
 
+#[inline(never)]
 pub fn authorize(app: &str, host: &str, handle: &str, user: &User) -> Markup {
     html! { div.wrap.slim {
         h1 { "Allow " (app) " to use Fetch?" }
@@ -69,6 +74,7 @@ pub struct Settings<'a> {
     pub setup: Option<&'a str>, pub invites: &'a [Project],
 }
 
+#[inline(never)]
 pub fn settings(s: Settings) -> Markup {
     let u = s.user;
     html! { div.wrap.manage {
@@ -124,6 +130,7 @@ pub fn settings(s: Settings) -> Markup {
 
 // ---------------------------------------------------------------- moderation
 
+#[inline(never)]
 pub fn moderation(queue: &[Project], reports: &[ReportRow]) -> Markup {
     let why = |r: &str| match r { "malware" => "Harmful", "stolen" => "Someone else's work", "ai" => "AI not labelled", _ => "Other" };
     html! { div.wrap.narrow { h1 { "Moderation" }
@@ -132,6 +139,7 @@ pub fn moderation(queue: &[Project], reports: &[ReportRow]) -> Markup {
     } }
 }
 
+#[inline(never)]
 pub fn review(p: &Project, versions: &[Version], body: &str, owner: &User, admin: bool) -> Markup {
     let waiting: Vec<&Version> = versions.iter().filter(|v| v.status == "review").collect();
     let seen = waiting.iter().map(|v| v.sha512.as_deref().unwrap_or("")).collect::<Vec<_>>().join(",");

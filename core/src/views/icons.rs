@@ -100,6 +100,7 @@ thread_local! {
     static PATHS: RefCell<Vec<Option<String>>> = const { RefCell::new(vec![]) };
 }
 
+#[inline(never)]
 fn trace<'a>(rows: impl Iterator<Item = &'a str>, tone: u8) -> String {
     let mut d = String::new();
     for (y, row) in rows.enumerate() {
@@ -116,6 +117,7 @@ fn trace<'a>(rows: impl Iterator<Item = &'a str>, tone: u8) -> String {
 
 pub fn has(name: &str) -> bool { ART.iter().any(|a| a.0 == name) }
 
+#[inline(never)]
 pub fn icon(name: &str, size: u32) -> Markup {
     let i = ART.iter().position(|a| a.0 == name).unwrap_or_else(|| ART.iter().position(|a| a.0 == "file").unwrap());
     USED.with_borrow_mut(|u| if !u.contains(&i) { u.push(i) });
@@ -134,6 +136,7 @@ fn symbol(i: usize, out: &mut String) {
     });
 }
 /// Goes at the end of the page. Empties the list for the next one.
+#[inline(never)]
 pub fn symbols(extra: &[&str]) -> Markup {
     let mut out = String::from("<svg hidden id=\"icons\">");
     let mut used = USED.with_borrow_mut(std::mem::take);
@@ -143,6 +146,7 @@ pub fn symbols(extra: &[&str]) -> Markup {
     PreEscaped(out)
 }
 
+#[inline(never)]
 pub fn ball(size: u32) -> Markup {
     let rows = || BALL.iter().copied();
     html! { svg class="ball" width=(size) height=(size) viewBox="0 0 14 14" shape-rendering="crispEdges" aria-hidden="true" {
