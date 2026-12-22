@@ -199,6 +199,6 @@ ok((await back.post("/recover", { username: mallory.name, code: mallory.code, pa
 ok((await mallory.get("/manage")).s === 302, "and logs out old devices");
 ok((await new Client().post("/login", { username: alice.name, password: "wrong password" })).s === 401, "wrong password");
 ok((await alice.post("/settings/delete", { password: "correct horse battery" })).s === 303, "delete account");
-ok((await anonC.get(`/resourcepack/${slug}`)).s === 404 && (await rpc("tools/list", {})).s === 401, "projects and tokens go with it");
+ok((await anonC.get(`/resourcepack/${slug}?fresh`)).s === 404 && (await rpc("tools/list", {})).s === 401, "projects and tokens go with it");
 console.log(bad ? `\n${bad} failed` : "\nall good");
 process.exit(bad ? 1 : 0);

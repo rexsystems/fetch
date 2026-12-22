@@ -1,27 +1,24 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
-import type { AppEnv, Env, User } from "../env";
-import { UserError, hex, randomId, safeEqual, sha256, unhex } from "./util";
+import { heavy, type AppEnv, type Env, type User } from "../env";
+import { UserError, hex, randomId, safeEqual, sha256 } from "./util";
 
 const ITERATIONS = 100_000; // the most Workers allows
 const SESSION_DAYS = 60;
 export const USER_COLS = "id, username, bio, avatar_key, role, trusted, banned, modrinth_user, created_at";
 const RESERVED = new Set(["admin", "administrator", "moderator", "mod", "staff", "support", "system", "official", "root", "api", "mojang", "minecraft", "rexsystems", "rex", "null", "undefined"]);
 
-async function derive(password: string, salt: Uint8Array<ArrayBuffer>, iterations: number): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
-  return hex(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256));
+const derive = (env: Env, password: string, salt: string, iterations: number) => heavy(env, `password-${salt.slice(0, 2)}`).derive(password, salt, iterations);
+
+export async function hashPassword(env: Env, password: string): Promise<string> {
+  const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
+  return `pbkdf2$${ITERATIONS}$${salt}$${await derive(env, password, salt, ITERATIONS)}`;
 }
 
-export async function hashPassword(password: string): Promise<string> {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  return `pbkdf2$${ITERATIONS}$${hex(salt)}$${await derive(password, salt, ITERATIONS)}`;
-}
-
-export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+export async function verifyPassword(env: Env, password: string, stored: string): Promise<boolean> {
   const [, iter, salt, want] = stored.split("$");
   if (!iter || !salt || !want) return false;
-  return safeEqual(await derive(password, unhex(salt), Number(iter)), want);
+  return safeEqual(await derive(env, password, salt, Number(iter)), want);
 }
 
 /** Verified against when the username doesn't exist, so both cases take as long. */
@@ -46,7 +43,7 @@ export async function signUp(env: Env, username: string, password: string) {
   const recovery = newRecoveryCode();
   try {
     await env.DB.prepare("INSERT INTO users (id, username, password_hash, recovery_hash, created_at) VALUES (?,?,?,?,?)")
-      .bind(id, username, await hashPassword(password), await sha256(recovery), Date.now()).run();
+      .bind(id, username, await hashPassword(env, password), await sha256(recovery), Date.now()).run();
   } catch (e) {
     if (String(e).includes("UNIQUE")) throw new UserError("That username is taken.", 409);
     throw e;
@@ -57,7 +54,7 @@ export async function signUp(env: Env, username: string, password: string) {
 export async function logIn(env: Env, username: string, password: string): Promise<string> {
   const row = await env.DB.prepare("SELECT id, password_hash, banned FROM users WHERE username = ?").bind(username)
     .first<{ id: string; password_hash: string; banned: number }>();
-  const ok = await verifyPassword(password, row?.password_hash ?? DUMMY);
+  const ok = await verifyPassword(env, password, row?.password_hash ?? DUMMY);
   if (!row || !ok) throw new UserError("Wrong username or password.", 401);
   if (row.banned) throw new UserError("This account is suspended.", 403);
   return row.id;
@@ -71,7 +68,7 @@ export async function recover(env: Env, username: string, code: string, password
   if (!row || !safeEqual(given, row.recovery_hash)) throw new UserError("That username and recovery code don't match.", 401);
   const recovery = newRecoveryCode();
   await env.DB.batch([
-    env.DB.prepare("UPDATE users SET password_hash = ?, recovery_hash = ? WHERE id = ?").bind(await hashPassword(password), await sha256(recovery), row.id),
+    env.DB.prepare("UPDATE users SET password_hash = ?, recovery_hash = ? WHERE id = ?").bind(await hashPassword(env, password), await sha256(recovery), row.id),
     env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(row.id),
     env.DB.prepare("DELETE FROM tokens WHERE user_id = ?").bind(row.id),
   ]);

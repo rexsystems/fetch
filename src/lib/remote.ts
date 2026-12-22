@@ -55,6 +55,13 @@ export async function fetchGithubFile(url: string, type: ProjectType, max = MAX_
   return { ...f, name: decodeURIComponent(new URL(url).pathname.split("/").pop() ?? "") };
 }
 
+/** The official jar from Maven Central, to compare a bundled library with. */
+export async function mavenLibrary(path: string, version: string): Promise<Uint8Array | null> {
+  const res = await fetch(`https://repo1.maven.org/maven2/${path}/${version}/${path.split("/").pop()}-${version}.jar`);
+  if (!res.ok || Number(res.headers.get("Content-Length")) > 30 * 1024 * 1024) return null;
+  return new Uint8Array(await res.arrayBuffer());
+}
+
 // ---------------------------------------------------------------- Modrinth import
 
 const API = "https://api.modrinth.com/v2";

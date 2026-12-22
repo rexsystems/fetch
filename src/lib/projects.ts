@@ -1,10 +1,9 @@
 import { z } from "zod";
-import type { Env, User } from "../env";
+import { heavy, type Env, type User } from "../env";
 import { AI_LEVELS, CATEGORIES, CHANNELS, FALLBACK_GAME_VERSIONS, LICENSES, LOADERS, MAX_FILE, MAX_GALLERY, MAX_IMAGE, TYPES, TYPE_LABEL, type AiLevel, type ProjectType } from "./catalog";
-import { scanFile, type Finding, type ScanResult } from "./scan";
+import type { Finding, ScanResult } from "./scan";
 import { DAY, notify, notifyFollowers } from "./social";
-import { UserError, formatSize, hex, parseJson, randomId, sha256, slugify } from "./util";
-import { memorySource, r2Source } from "./zip";
+import { UserError, formatSize, parseJson, randomId, sha256, slugify } from "./util";
 
 export type Via = "web" | "mcp" | "import";
 export type Status = "draft" | "review" | "published" | "rejected";
@@ -97,13 +96,6 @@ export async function refreshGameVersions(env: Env) {
 const P = "SELECT p.*, u.username AS owner FROM projects p JOIN users u ON u.id = p.owner_id";
 const V = `SELECT v.*, f.id AS file_id, f.name AS file_name, f.size AS file_size, f.sha512, f.r2_key, f.scan, f.scan_report
   FROM versions v LEFT JOIN files f ON f.version_id = v.id`;
-
-/** The official jar from Maven Central, to compare a bundled library with. */
-export async function mavenLibrary(path: string, version: string): Promise<Uint8Array | null> {
-  const res = await fetch(`https://repo1.maven.org/maven2/${path}/${version}/${path.split("/").pop()}-${version}.jar`);
-  if (!res.ok || Number(res.headers.get("Content-Length")) > 30 * 1024 * 1024) return null;
-  return new Uint8Array(await res.arrayBuffer());
-}
 
 export const canEdit = (p: Project, u: User | null) => !!u && (u.id === p.owner_id || u.role !== "user");
 export const canSee = (p: Project, u: User | null) => p.status === "published" || canEdit(p, u);
@@ -357,26 +349,22 @@ export async function storeFile(env: Env, p: Project, v: Version, name: string, 
   if (!Number.isInteger(size) || size <= 0) throw new UserError("The file is empty.");
   if (size > MAX_FILE[p.type]) throw new UserError(`The file is ${formatSize(size)}. The limit is ${formatSize(MAX_FILE[p.type])}.`, 413);
   const key = `files/${v.id}/${randomId(12)}`;
-  const [a, b] = body.tee();
   const fixed = new FixedLengthStream(size);
-  const digest = new crypto.DigestStream("SHA-512");
   try {
-    await Promise.all([a.pipeTo(fixed.writable), b.pipeTo(digest), env.FILES.put(key, fixed.readable, { httpMetadata: { contentType: "application/octet-stream" } })]);
+    await Promise.all([body.pipeTo(fixed.writable), env.FILES.put(key, fixed.readable, { httpMetadata: { contentType: "application/octet-stream" } })]);
   } catch (e) {
     await env.FILES.delete(key);
     console.error("upload failed", e);
     throw new UserError("The upload didn't finish. Try again.");
   }
-  const sha512 = hex(await digest.digest);
-  let result: ScanResult;
+  let sha512: string, result: ScanResult;
   try {
-    const src = p.type === "plugin"
-      ? memorySource(new Uint8Array(await (await env.FILES.get(key))!.arrayBuffer()))
-      : r2Source(env.FILES, key, size);
-    result = await scanFile(p.type, src, mavenLibrary);
+    ({ sha512, result } = await heavy(env, `scan-${v.id}`).scan(p.type, key, size));
   } catch (e) {
-    console.error("scan failed", e);
-    result = { verdict: "review", findings: [{ level: "review", text: "The automatic check couldn't finish" }], detected: {} };
+    // Without a check there's no file: nothing unchecked is ever kept.
+    await env.FILES.delete(key);
+    console.error("check failed", e);
+    throw new UserError("We couldn't check that file. Try again, or make it smaller.");
   }
   // Checked again in SQL, so a file can't be swapped in while the version is being published.
   const saved = await env.DB.prepare(`INSERT INTO files (id, version_id, name, size, sha512, r2_key, scan, scan_report, created_at)

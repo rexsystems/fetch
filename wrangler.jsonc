@@ -12,6 +12,8 @@
     { "binding": "DB", "database_name": "fetch", "database_id": "ff15a517-64dd-4460-93ae-b2daf0035991", "migrations_dir": "migrations" }
   ],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "fetch-files" }],
+  "durable_objects": { "bindings": [{ "name": "HEAVY", "class_name": "Heavy" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Heavy"] }],
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "20c66bed1184492b9660b51e79bc0acc" }],
   "ratelimits": [
     { "name": "RL_AUTH", "namespace_id": "8101", "simple": { "limit": 10, "period": 60 } },

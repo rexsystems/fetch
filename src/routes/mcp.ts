@@ -1,7 +1,7 @@
 import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import { zipSync } from "fflate";
 import { z } from "zod";
-import type { Env, User } from "../env";
+import { heavy, type Env, type User } from "../env";
 import { getUserById, limitWrite } from "../lib/auth";
 import { AI_LABEL, CATEGORIES, CHANNELS, LICENSES, LOADERS, MAX_FILE, TYPES } from "../lib/catalog";
 import {
@@ -225,7 +225,9 @@ export const mcpHandler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext & { props?: { userId?: string } }): Promise<Response> {
     const user = ctx.props?.userId ? await getUserById(env, ctx.props.userId) : null;
     if (!user) return Response.json({ error: "This account isn't available." }, { status: 403 });
-    const handler = createMcpHandler(() => buildServer(env, user), { onerror: (e) => console.error("mcp", e), maxRequestBodySize: 14 * 1024 * 1024, maxSubscriptions: 0 });
-    return handler.fetch(request);
+    return heavy(env, `mcp-${user.id}`).mcp(request, user);
   },
 };
+
+export const handleMcp = (request: Request, env: Env, user: User): Promise<Response> =>
+  createMcpHandler(() => buildServer(env, user), { onerror: (e) => console.error("mcp", e), maxRequestBodySize: 14 * 1024 * 1024, maxSubscriptions: 0 }).fetch(request);

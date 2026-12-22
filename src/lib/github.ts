@@ -1,4 +1,4 @@
-import type { Env, User } from "../env";
+import { heavy, type Env, type User } from "../env";
 import { getUserById } from "./auth";
 import { CATEGORIES, LICENSES, MAX_IMAGE, type AiLevel, type ProjectType } from "./catalog";
 import { createProject, createVersion, deleteProject, gameVersions, getProject, getVersion, setIcon, storeFile, submitProject, updateVersion } from "./projects";
@@ -37,17 +37,24 @@ export async function runImports(env: Env, max: number) {
       WHERE id = (SELECT id FROM imports WHERE status = 'waiting' ORDER BY created_at LIMIT 1) RETURNING *`).bind(Date.now()).first<ImportJob>();
     if (!job) return;
     try {
-      const user = await getUserById(env, job.user_id);
-      if (!user) throw new UserError("The account is gone.");
-      const { projectId, note } = await importRepo(env, user, job);
-      await finish(env, job.id, "done", note, projectId);
+      const { projectId, note } = await heavy(env, `import-${job.id}`).import(job);
+      await finish(env, job.id, projectId ? "done" : "failed", note, projectId || null);
     } catch (e) {
-      if (!(e instanceof UserError)) console.error("import", job.repo, e);
-      const retry = !(e instanceof UserError) && job.tries < 3;
-      await finish(env, job.id, retry ? "waiting" : "failed", e instanceof UserError ? e.message : "GitHub didn't answer. Try again later.", null);
+      console.error("import", job.repo, e);
+      await finish(env, job.id, job.tries < 3 ? "waiting" : "failed", "GitHub didn't answer. Try again later.", null);
     }
   }
 }
+/** The part that runs inside Heavy. What went wrong comes back as a note, since errors lose their type on the way out. */
+export async function importJob(env: Env, job: ImportJob): Promise<{ projectId: string; note: string }> {
+  const user = await getUserById(env, job.user_id);
+  if (!user) return { projectId: "", note: "The account is gone." };
+  try { return await importRepo(env, user, job); } catch (e) {
+    if (e instanceof UserError) return { projectId: "", note: e.message };
+    throw e;
+  }
+}
+
 const finish = (env: Env, id: string, status: string, note: string, projectId: string | null) =>
   env.DB.prepare("UPDATE imports SET status = ?, note = ?, project_id = COALESCE(?, project_id), updated_at = ? WHERE id = ?").bind(status, note, projectId, Date.now(), id).run();
 
@@ -92,6 +99,11 @@ const releasesFrom = (atom: string): Release[] => [...atom.matchAll(/<entry>([\s
 
 async function importRepo(env: Env, user: User, job: ImportJob): Promise<{ projectId: string; note: string }> {
   const { repo, type } = job;
+  if (job.project_id) {
+    // An earlier try was cut off halfway. Start clean.
+    const half = await getProject(env, job.project_id, user).catch(() => null);
+    if (half?.status === "draft") await deleteProject(env, half);
+  }
   const ext = type === "plugin" ? "jar" : "zip";
   const raw = `https://raw.githubusercontent.com/${repo}/HEAD/`;
   const [readmeRaw, license, atom, known] = await Promise.all([
@@ -117,6 +129,7 @@ async function importRepo(env: Env, user: User, job: ImportJob): Promise<{ proje
     type, title: name.slice(0, 64).padEnd(3, "-"), slug: name, summary: summary.length >= 10 ? summary : `Imported from github.com/${repo}`.slice(0, 200), body: readme.slice(0, 60_000), categories,
     license: licenseFrom(license ?? ""), links: { source: `https://github.com/${repo}`, issues: `https://github.com/${repo}/issues` }, ai: job.ai ?? "none",
   }, "import");
+  await env.DB.prepare("UPDATE imports SET project_id = ? WHERE id = ?").bind(project.id, job.id).run();
   try {
     if (!job.ai) await env.DB.prepare("UPDATE projects SET ai_stated = 0 WHERE id = ?").bind(project.id).run();
     const file = await fetchGithubFile(picked.url, type);

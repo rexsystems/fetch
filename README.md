@@ -41,7 +41,7 @@ npm run check      # types
 node test/e2e.mjs  # the whole flow, against a running `npm run dev`
 ```
 
-It runs on Cloudflare Workers, with D1 for data, R2 for files and KV for OAuth. To host your own copy, make those three, put their ids, your domain and `BASE_URL` in `wrangler.jsonc`, then run `npm run deploy`. Your first admin is set by hand:
+It runs on Cloudflare Workers, with D1 for data, R2 for files and KV for OAuth. It fits the free plan: anything that needs more than 10 ms of CPU runs in a Durable Object (`src/heavy.ts`), and pages are cached for a minute for people who aren't logged in. To host your own copy, make those three, put their ids, your domain and `BASE_URL` in `wrangler.jsonc`, then run `npm run deploy`. Your first admin is set by hand:
 
 ```bash
 npx wrangler d1 execute DB --remote --command "UPDATE users SET role = 'admin' WHERE username = 'you'"

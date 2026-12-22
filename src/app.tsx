@@ -481,13 +481,13 @@ app.post("/settings/modrinth/import", async (c) => {
 const confirmPassword = async (c: C, given: string) => {
   await limitAuth(c);
   const h = await c.env.DB.prepare("SELECT password_hash FROM users WHERE id = ?").bind(needUser(c).id).first<string>("password_hash");
-  if (!h || !(await verifyPassword(given, h))) throw new UserError("That isn't your current password.", 401);
+  if (!h || !(await verifyPassword(c.env, given, h))) throw new UserError("That isn't your current password.", 401);
 };
 app.post("/settings/password", async (c) => {
   const f = await form(c), user = needUser(c);
   await confirmPassword(c, f.get("old"));
   checkPassword(f.get("password"));
-  await c.env.DB.batch([c.env.DB.prepare("UPDATE users SET password_hash = ? WHERE id = ?").bind(await hashPassword(f.get("password")), user.id), c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id)]);
+  await c.env.DB.batch([c.env.DB.prepare("UPDATE users SET password_hash = ? WHERE id = ?").bind(await hashPassword(c.env, f.get("password")), user.id), c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id)]);
   await startSession(c, user.id);
   return c.redirect("/settings?m=password", 303);
 });

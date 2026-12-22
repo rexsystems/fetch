@@ -1,3 +1,4 @@
+import type { Heavy } from "./heavy";
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 
 export interface RateLimit {
@@ -11,6 +12,7 @@ export interface Env {
   ASSETS: Fetcher;
   RL_AUTH: RateLimit;
   RL_WRITE: RateLimit;
+  HEAVY: DurableObjectNamespace<Heavy>;
   BASE_URL: string;
   OAUTH_PROVIDER: OAuthHelpers;
 }
@@ -26,6 +28,9 @@ export interface User {
   modrinth_user: string | null;
   created_at: number;
 }
+
+/** An instance for one piece of heavy work. Different names run side by side. */
+export const heavy = (env: Env, name: string) => env.HEAVY.get(env.HEAVY.idFromName(name));
 
 export type AppEnv = {
   Bindings: Env;

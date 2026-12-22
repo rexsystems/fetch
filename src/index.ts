@@ -1,6 +1,6 @@
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
-import { app } from "./app";
 import type { Env } from "./env";
+import { front } from "./front";
 import { userFromToken } from "./lib/auth";
 import { runImports } from "./lib/github";
 import { nightly } from "./lib/projects";
@@ -12,7 +12,7 @@ let provider: OAuthProvider<Env> | null = null;
 const getProvider = (env: Env) => (provider ??= new OAuthProvider<Env>({
   apiRoute: `${env.BASE_URL}/mcp`,
   apiHandler: mcpHandler as never,
-  defaultHandler: { fetch: (req: Request, e: Env, ctx: ExecutionContext) => app.fetch(req, e, ctx) } as never,
+  defaultHandler: { fetch: (req: Request, e: Env, ctx: ExecutionContext) => front(req, e, ctx) } as never,
   authorizeEndpoint: `${env.BASE_URL}/authorize`,
   tokenEndpoint: `${env.BASE_URL}/oauth/token`,
   clientRegistrationEndpoint: `${env.BASE_URL}/oauth/register`,
@@ -25,6 +25,8 @@ const getProvider = (env: Env) => (provider ??= new OAuthProvider<Env>({
     return user && { props: { userId: user.id }, audience: `${e.BASE_URL}/mcp` };
   },
 }));
+
+export { Heavy } from "./heavy";
 
 export default {
   fetch: (req, env, ctx) => getProvider(env).fetch(req, env, ctx),
