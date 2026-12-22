@@ -382,7 +382,7 @@ export const Rules: FC = () => (
     <h2 id="checks">How files are checked</h2>
     <p>Every file is unpacked and read. These send it to a moderator before it goes public:</p>
     <ul><li>Code that starts other programs on the machine</li><li>Code that loads classes from outside the file, or builds them while running</li><li>Fixed Discord webhooks, paste sites, tunnels and raw IP addresses</li><li>Native libraries, scripts or other archives inside</li><li>Anything that mentions the files where launchers and browsers keep logins</li></ul>
-    <p>Many plugins bundle the SQLite library, which would trip two of those. When it does, we compare it byte by byte with the official release, and only skip an exact match.</p>
+    <p>Many plugins bundle the SQLite library, which would trip two of those. If the file says which release it bundles, we compare it byte by byte with the official one, and only skip an exact match.</p>
     <p>Known malware is blocked, and so are packs with programs in them. A person also reads everyone's first project. This catches a lot, not everything. Only run plugins from people you trust, and keep backups.</p>
   </Doc>
 );
