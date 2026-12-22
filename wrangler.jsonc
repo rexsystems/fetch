@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "fetch",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": false,
+  "routes": [{ "pattern": "fetch.rexsystems.me", "custom_domain": true }],
+  "vars": { "BASE_URL": "https://fetch.rexsystems.me" },
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "fetch", "database_id": "ff15a517-64dd-4460-93ae-b2daf0035991", "migrations_dir": "migrations" }
+  ],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "fetch-files" }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "20c66bed1184492b9660b51e79bc0acc" }],
+  "ratelimits": [
+    { "name": "RL_AUTH", "namespace_id": "8101", "simple": { "limit": 10, "period": 60 } },
+    { "name": "RL_WRITE", "namespace_id": "8102", "simple": { "limit": 60, "period": 60 } }
+  ],
+  "triggers": { "crons": ["17 3 * * *"] },
+  "observability": { "enabled": true }
+}
