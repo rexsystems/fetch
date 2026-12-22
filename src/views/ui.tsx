@@ -19,6 +19,11 @@ export const ProjectIcon: FC<{ p: Pick<Project, "icon_key" | "title" | "type">; 
   p.icon_key ? <img class={`pic pic-${size}`} src={media(p.icon_key)} alt="" width={PIC[size]} height={PIC[size]} loading={eager ? undefined : "lazy"} />
     : <span class={`pic pic-${size} pic-blank tone-${tone(p.title)}`} aria-hidden="true"><Icon name={p.type} size={Math.round(PIC[size] / 20) * 10} /></span>;
 
+/** The project's own icon again, blown up until its pixels show. It colors a card or a page with something that belongs to that project. */
+export const Art: FC<{ p: Pick<Project, "icon_key" | "title" | "type">; eager?: boolean }> = ({ p, eager }) => (
+  <span class={`art tone-${tone(p.title)}`} aria-hidden="true">{p.icon_key ? <img src={media(p.icon_key)} alt="" width={256} height={256} loading={eager ? undefined : "lazy"} /> : <Icon name={p.type} size={200} />}</span>
+);
+
 export const Avatar: FC<{ u: Pick<User, "avatar_key" | "username">; size?: "s" | "m" | "l" }> = ({ u, size = "s" }) =>
   u.avatar_key ? <img class={`pic round pic-${size}`} src={media(u.avatar_key)} alt="" width={PIC[size]} height={PIC[size]} />
     : <span class={`pic round pic-${size} pic-blank tone-${tone(u.username)}`} aria-hidden="true"><b>{u.username[0]?.toUpperCase()}</b></span>;
@@ -47,9 +52,10 @@ export const Works: FC<{ tags?: Tags; known: string[]; max?: number }> = ({ tags
 
 export const ProjectRow: FC<{ p: Project; tags?: Tags; known: string[]; showType?: boolean; h?: "h2" | "h3"; action?: Child }> = ({ p, tags, known, showType, h: H = "h3", action }) => (
   <li class="row">
+    <Art p={p} />
     <ProjectIcon p={p} />
     <div class="row-main">
-      <H><a href={projectUrl(p)}>{p.title}</a></H>
+      <H><a class="cover" href={projectUrl(p)}>{p.title}</a></H>
       <p class="by">by <a href={`/user/${p.owner}`}>{p.owner}</a></p>
       <p class="sum">{p.summary}</p>
       <div class="tags">
@@ -75,9 +81,14 @@ export const Notice: FC<PropsWithChildren<{ kind?: "info" | "bad" | "good" }>> =
   <div class={`notice notice-${kind}`} role={kind === "bad" ? "alert" : "status"}>{children}</div>
 );
 
+/** Rex himself. The picture sits still; public/rex.js wakes him up. */
+export const Rex: FC<{ mood: "hero" | "lost" }> = ({ mood }) => (
+  <button type="button" class="rex" data-rex={mood} aria-label="Rex, a big brown and white dog. Pet him"><img src="/img/rex.png" alt="" width={144} height={152} fetchpriority={mood === "hero" ? "high" : undefined} /></button>
+);
+
 /** Rex turns up when something can't be found. */
 export const Lost: FC<PropsWithChildren<{ title: string; h?: "h1" | "h2" }>> = ({ title, h: H = "h2", children }) => (
-  <div class="lost"><img src="/img/rex-head.webp" alt="Rex, a big brown and white dog, looking at you" width={200} height={210} /><div><H>{title}</H>{children}</div></div>
+  <div class="lost"><Rex mood="lost" /><div><H>{title}</H>{children}</div></div>
 );
 
 export const Dialog: FC<PropsWithChildren<{ id: string; title: string }>> = ({ id, title, children }) => (

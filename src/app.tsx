@@ -153,9 +153,9 @@ const readSearch = (c: C, type?: string): P.SearchParams => ({
 });
 
 app.get("/", async (c) => {
-  const [a, b, known, counts] = await Promise.all([P.search(c.env, { sort: "downloads", limit: 7 }), P.search(c.env, { sort: "updated", limit: 7 }), P.gameVersions(c.env), S.siteCounts(c.env)]);
+  const [a, b, known, counts] = await Promise.all([P.search(c.env, { sort: "downloads", limit: 9 }), P.search(c.env, { sort: "updated", limit: 7 }), P.gameVersions(c.env), S.siteCounts(c.env)]);
   const lead = a.hits[0] ?? null;
-  const fresh = b.hits.filter((p) => p.id !== lead?.id).slice(0, 6), popular = a.hits.slice(1, 6);
+  const fresh = b.hits.filter((p) => p.id !== lead?.id).slice(0, 6), popular = a.hits.slice(1, 9);
   const [tags, versions] = await Promise.all([P.getTags(c.env, [...new Set([...a.hits, ...b.hits].map((p) => p.id))]), lead ? P.getVersions(c.env, lead, null) : []]);
   const leadVersion = versions.find((v) => v.channel === "release" && v.file_id) ?? versions.find((v) => v.file_id) ?? null;
   return page(c, "Fetch", <Pg.Home lead={lead} leadVersion={leadVersion} popular={popular} fresh={fresh} tags={tags} known={known} base={c.env.BASE_URL} user={c.get("user")} categories={counts.categories.slice(0, 18)} />, { path: "/", home: true });
@@ -165,7 +165,7 @@ const discover = (type: ProjectType | null, title: string) => async (c: C) => {
   const s = readSearch(c, type ?? undefined);
   const [r, known] = await Promise.all([P.search(c.env, s), P.gameVersions(c.env)]);
   const tags = await P.getTags(c.env, r.hits.map((p) => p.id));
-  return page(c, title, <Pg.Discover type={type} s={s} {...r} tags={tags} known={known} cards={getCookie(c, "view") === "cards"} />, { current: type ?? undefined, noindex: !!new URL(c.req.url).search });
+  return page(c, title, <Pg.Discover type={type} s={s} {...r} tags={tags} known={known} cards={getCookie(c, "view") !== "list"} />, { current: type ?? undefined, noindex: !!new URL(c.req.url).search });
 };
 app.get("/plugins", discover("plugin", "Plugins"));
 app.get("/resource-packs", discover("resourcepack", "Resource packs"));

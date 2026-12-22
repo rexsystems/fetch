@@ -7,11 +7,11 @@ import type { Dependency } from "../lib/scan";
 import type { Collection } from "../lib/social";
 import { renderMarkdown } from "../lib/markdown";
 import { compactVersions, formatCount, formatSize, parseJson, timeAgo } from "../lib/util";
-import { AiTag, Avatar, Ball, Copy, Dialog, Field, Icon, Lost, ProjectIcon, ProjectRow, SearchBox, Stats, StatusTag, TYPE_PATH, Works, media, projectUrl, type Tags } from "./ui";
+import { AiTag, Art, Avatar, Ball, Copy, Dialog, Field, Icon, Lost, ProjectIcon, ProjectRow, Rex, SearchBox, Stats, StatusTag, TYPE_PATH, Works, media, projectUrl, type Tags } from "./ui";
 
 type TagMap = Map<string, Tags>;
 export const dlUrl = (v: Version) => `/dl/${v.id}/${encodeURIComponent(v.file_name ?? "file")}`;
-const Rows: FC<PropsWithChildren<{ cards?: boolean }>> = ({ cards, children }) => <ul class={cards ? "rows cards" : "rows"} data-rows>{children}</ul>;
+const Rows: FC<PropsWithChildren<{ cards?: boolean }>> = ({ cards = true, children }) => <ul class={cards ? "rows cards" : "rows"} data-rows>{children}</ul>;
 
 // ---------------------------------------------------------------- front page
 
@@ -19,21 +19,18 @@ export const Home: FC<{ lead: Project | null; leadVersion: Version | null; fresh
   ({ lead, leadVersion, fresh, popular, tags, known, base, user, categories }) => (
     <>
       <section class="hero">
-        <div class="hero-stage"><div class="wrap">
-          <svg class="arc" viewBox="0 0 400 300" aria-hidden="true"><path d="M4 292 C60 70 230 -30 392 92" /></svg>
-          <img class="hero-rex" src="/img/rex.webp" width={638} height={1100} alt="Rex, a big brown and white dog, waiting for the ball" fetchpriority="high" />
-        </div></div>
         <div class="wrap hero-copy">
             <h1>What should we fetch?</h1>
             <p>Free plugins, resource packs and datapacks for Minecraft. Rex brings the file. You can see if AI helped make it.</p>
             <form action="/search" class="throw-form" role="search" data-throw>
               <label class="sr" for="q">Search every project</label>
-              <span class="throw-ball"><Ball size={42} /></span>
+              <button type="button" class="throw-ball" aria-label="Throw the ball to Rex"><Ball size={42} /></button>
               <SearchBox id="q" placeholder="homes, crates, death graves" />
               <button type="submit">Search</button>
             </form>
             {categories.length > 0 && <p class="hero-links">Or go straight to {categories.slice(0, 4).map((c, i, a) => <>{i > 0 && (i === a.length - 1 ? " or " : ", ")}<a href={`${TYPE_PATH[c.type as ProjectType]}?c=${c.value}`}>{(CATEGORIES[c.type as ProjectType][c.value] ?? c.value).toLowerCase()}</a></>)}.</p>}
         </div>
+        <div class="hero-stage"><div class="wrap"><Rex mood="hero" /></div></div>
       </section>
 
       {!lead ? (
@@ -124,6 +121,11 @@ const qs = (s: SearchParams, change: Partial<SearchParams> & { page?: number } =
   if (x.page > 1) u.set("page", String(x.page));
   return `?${u}`;
 };
+/** First, last and the pages around this one. 0 stands for a gap. */
+export const nearby = (page: number, pages: number): number[] => {
+  const keep = [...new Set([1, page - 1, page, page + 1, pages])].filter((n) => n > 0 && n <= pages).sort((a, b) => a - b);
+  return keep.flatMap((n, i) => (i && n - keep[i - 1]! === 2 ? [n - 1, n] : i && n - keep[i - 1]! > 2 ? [0, n] : [n]));
+};
 const AI_FILTER: Record<string, string> = { "not-generated": "Hide made with AI", none: "Only no AI", generated: "Only made with AI" };
 const ABOUT: Record<ProjectType, string> = {
   plugin: "Drop the file into your server's plugins folder and restart. Players don't install anything.",
@@ -170,14 +172,18 @@ export const Discover: FC<{ type: ProjectType | null; s: SearchParams; hits: Pro
           <div class="listhead">
             <p role="status">{total === 1 ? "1 project" : `${total.toLocaleString("en")} ${type ? noun : "projects"}`}</p>
             <div><label for="sort">Sort by</label><select id="sort" name="sort">{Object.entries(SORTS).map(([v, l]) => <option value={v} selected={(s.sort ?? "relevance") === v}>{l}</option>)}</select>
-              <span class="view" role="group" aria-label="View"><button type="button" class="btn square" data-view="list" aria-pressed={cards ? "false" : "true"} aria-label="List"><Icon name="list" /></button><button type="button" class="btn square" data-view="cards" aria-pressed={cards ? "true" : "false"} aria-label="Grid"><Icon name="grid" /></button></span></div>
+              <span class="view" role="group" aria-label="View"><button type="button" class="btn square" data-view="cards" aria-pressed={cards ? "true" : "false"} aria-label="Cards"><Icon name="grid" /></button><button type="button" class="btn square" data-view="list" aria-pressed={cards ? "false" : "true"} aria-label="List"><Icon name="list" /></button></span></div>
           </div>
           {hits.length ? <Rows cards={cards}>{hits.map((p) => <ProjectRow h="h2" p={p} tags={tags.get(p.id)} known={known} showType={!type} />)}</Rows> : chips.length ? (
             <Lost title="Rex came back with nothing"><p>No {noun} match all of that. Take off a filter, or try a shorter word.</p><a class="btn" href={at}>Clear all filters</a></Lost>
           ) : (
             <Lost title={`No ${noun} yet`}><p>Got one? Publish it here, or let your AI build a first draft with you.</p><div class="buttons"><a class="btn primary" href={type ? `/new?type=${type}` : "/new"}>Create a project</a><a class="btn" href="/connect">Connect your AI</a></div></Lost>
           )}
-          {pages > 1 && <nav class="pager" aria-label="Pages">{page > 1 && <a class="btn" href={at + qs(s, { page: page - 1 })} rel="prev"><Icon name="left" />Previous</a>}<span>Page {page} of {pages}</span>{page < pages && <a class="btn" href={at + qs(s, { page: page + 1 })} rel="next">Next<Icon name="right" /></a>}</nav>}
+          {pages > 1 && <nav class="pager" aria-label="Pages"><div class="hotbar">
+            {page > 1 && <a href={at + qs(s, { page: page - 1 })} rel="prev" aria-label="Previous page"><Icon name="left" /></a>}
+            {nearby(page, pages).map((n) => n ? <a href={at + qs(s, { page: n })} aria-label={`Page ${n}`} aria-current={n === page ? "page" : undefined}>{n}</a> : <span aria-hidden="true">...</span>)}
+            {page < pages && <a href={at + qs(s, { page: page + 1 })} rel="next" aria-label="Next page"><Icon name="right" /></a>}
+          </div></nav>}
         </section>
       </div>
     </form>
@@ -196,7 +202,7 @@ const VersionTable: FC<{ p: Project; versions: Version[]; known: string[] }> = (
         <Channel v={v} />
         <div><a class="strong" href={`${projectUrl(p)}/version/${v.id}`}>{v.number}</a>{v.status !== "published" && <> <StatusTag status={v.status} /></>}
           <p>{[parseJson<string[]>(v.loaders, []).map((l) => LOADER_LABEL[l] ?? l).join(", "), compactVersions(parseJson(v.game_versions, []), known).join(", ")].filter(Boolean).join(" on ")}</p></div>
-        <p class="muted">{timeAgo(v.published_at ?? v.created_at)}<br />{formatCount(v.downloads)} downloads</p>
+        <p class="muted">{timeAgo(v.published_at ?? v.created_at)}<br />{formatCount(v.downloads)} {v.downloads === 1 ? "download" : "downloads"}</p>
         {v.file_id && <a class="btn square" href={dlUrl(v)} aria-label={`Download ${v.number}`}><Icon name="down" /></a>}
       </li>
     ))}
@@ -215,43 +221,47 @@ export const ProjectPage: FC<{
   const login = `/login?next=${encodeURIComponent(url)}`;
   const data = pub.map((v) => ({ n: v.number, c: v.channel, l: parseJson<string[]>(v.loaders, []), g: parseJson<string[]>(v.game_versions, []), u: dlUrl(v), s: formatSize(v.file_size ?? 0) }));
   const games = known.filter((g) => pub.some((v) => parseJson<string[]>(v.game_versions, []).includes(g)));
-  const Tab: FC<{ to: string; on: boolean; label: string; n?: number }> = ({ to, on, label, n }) => <a href={to} aria-current={on ? "page" : undefined}>{label}{n !== undefined && <span class="count">{n}</span>}</a>;
+  const Slot: FC<{ to: string; on: boolean; icon: string; label: string; n?: number }> = ({ to, on, icon, label, n }) => <a href={to} aria-current={on ? "page" : undefined}><Icon name={icon} size={20} /><span>{label}</span>{!!n && <b>{n}</b>}</a>;
+  // Many descriptions open by repeating the summary, which is already at the top of the page.
+  const body = p.body.trim(), text = body.startsWith(p.summary) && /^\s*\n/.test(body.slice(p.summary.length)) ? body.slice(p.summary.length).trim() : body;
   return (
     <>
-      <div class="project-band"><div class="wrap project-head">
-        <ProjectIcon p={p} size="l" eager />
-        <div>
-          <h1>{p.title}</h1>
-          <p class="lead-sum">{p.summary}</p>
-          <div class="tags">{p.status !== "published" && <StatusTag status={p.status} />}<AiTag p={p} />{tags.category.map((c) => <a class="tag" href={`${TYPE_PATH[p.type]}?c=${c}`}><Icon name={c} size={10} />{CATEGORIES[p.type][c] ?? c}</a>)}</div>
-          <Stats p={p} />
-        </div>
-        <div class="project-actions">
-          {latest ? <button type="button" class="btn primary big" data-dialog="get"><Icon name="down" />Download</button> : <span class="muted">Nothing to download yet</span>}
-          <div class="buttons">
-            {p.status === "published" && (user ? <form method="post" action={`${url}/follow`} data-follow><input type="hidden" name="on" value={following ? "0" : "1"} /><button class="btn" type="submit" aria-pressed={following ? "true" : "false"}><Icon name="heart" /><span>{following ? "Following" : "Follow"}</span></button></form> : <a class="btn" href={login}><Icon name="heart" />Follow</a>)}
-            {p.status === "published" && (user ? <button type="button" class="btn square" data-dialog="save" aria-label="Save to a list"><Icon name="save" /></button> : <a class="btn square" href={login} aria-label="Save to a list"><Icon name="save" /></a>)}
-            {owner && <a class="btn" href={`/manage/${p.id}`}>Edit</a>}
+      <div class="project-band"><Art p={p} eager />
+        <div class="wrap project-head">
+          <ProjectIcon p={p} size="xl" eager />
+          <div class="project-name">
+            <h1>{p.title}</h1>
+            <p class="by">by <a href={`/user/${p.owner}`}>{p.owner}</a></p>
+            <p class="lead-sum">{p.summary}</p>
+            <div class="tags">{p.status !== "published" && <StatusTag status={p.status} />}<AiTag p={p} />{tags.category.map((c) => <a class="tag" href={`${TYPE_PATH[p.type]}?c=${c}`}><Icon name={c} size={10} />{CATEGORIES[p.type][c] ?? c}</a>)}</div>
+          </div>
+          <div class="project-actions">
+            {latest ? <button type="button" class="btn ball-btn big" data-dialog="get"><Icon name="down" size={30} /><span>Download<small>{latest.number}</small></span></button> : <span>Nothing to download yet</span>}
+            <div class="buttons">
+              {p.status === "published" && (user ? <form method="post" action={`${url}/follow`} data-follow><input type="hidden" name="on" value={following ? "0" : "1"} /><button class="btn" type="submit" aria-pressed={following ? "true" : "false"}><Icon name="heart" /><span>{following ? "Following" : "Follow"}</span></button></form> : <a class="btn" href={login}><Icon name="heart" />Follow</a>)}
+              {p.status === "published" && (user ? <button type="button" class="btn square" data-dialog="save" aria-label="Save to a list"><Icon name="save" /></button> : <a class="btn square" href={login} aria-label="Save to a list"><Icon name="save" /></a>)}
+              {owner && <a class="btn" href={`/manage/${p.id}`}>Edit</a>}
+            </div>
+            <Stats p={p} />
           </div>
         </div>
       </div>
-        <nav class="wrap tabs" aria-label="Project">
-          <Tab to={url} on={tab === "about"} label="About" />
-          <Tab to={`${url}/versions`} on={tab === "versions" || tab === "version"} label="Versions" n={versions.length} />
-          <Tab to={`${url}/changes`} on={tab === "changes"} label="Changes" />
-          {gallery.length > 0 && <Tab to={`${url}/gallery`} on={tab === "gallery"} label="Gallery" n={gallery.length} />}
-        </nav>
-      </div>
+      <nav class="wrap tabs" aria-label="Project"><div class="hotbar">
+        <Slot to={url} on={tab === "about"} icon="book" label="About" />
+        <Slot to={`${url}/versions`} on={tab === "versions" || tab === "version"} icon="file" label="Versions" n={versions.length} />
+        <Slot to={`${url}/changes`} on={tab === "changes"} icon="clock" label="Changes" />
+        {gallery.length > 0 && <Slot to={`${url}/gallery`} on={tab === "gallery"} icon="image" label="Gallery" n={gallery.length} />}
+      </div></nav>
       <div class="wrap project-body">
-        <div>
-          {tab === "about" && (p.body.trim() ? <article class="prose">{raw(renderMarkdown(p.body))}</article> : <p class="muted">There's no description yet.</p>)}
+        <div class="paper">
+          {tab === "about" && (text ? <article class="prose">{raw(renderMarkdown(text))}</article> : <p class="muted">There's no description yet.</p>)}
           {tab === "versions" && (versions.length ? <VersionTable p={p} versions={versions} known={known} /> : <p class="muted">There are no versions yet.</p>)}
           {tab === "changes" && (versions.length ? <ol class="changes">{versions.slice(0, 30).map((v) => <li><Channel v={v} /><div><h2><a href={`${url}/version/${v.id}`}>{v.number}</a></h2><p class="muted">{timeAgo(v.published_at ?? v.created_at)}</p>{v.changelog.trim() ? <div class="prose">{raw(renderMarkdown(v.changelog))}</div> : <p class="muted">The author didn't write what changed.</p>}</div></li>)}</ol> : <p class="muted">There are no versions yet.</p>)}
           {tab === "gallery" && <div class="gallery" data-gallery>{gallery.map((g, i) => <figure><a href={media(g.r2_key)} data-shot={i}><img src={media(g.r2_key)} alt={g.title || `Screenshot ${i + 1} of ${p.title}`} width={640} height={360} loading="lazy" /></a>{g.title && <figcaption>{g.title}</figcaption>}</figure>)}</div>}
           {tab === "version" && version && (
             <article>
               <h2>{version.number}</h2>
-              <p class="muted">{CHANNEL[version.channel]}, {timeAgo(version.published_at ?? version.created_at)}, {formatCount(version.downloads)} downloads</p>
+              <p class="muted">{CHANNEL[version.channel]}, {timeAgo(version.published_at ?? version.created_at)}, {formatCount(version.downloads)} {version.downloads === 1 ? "download" : "downloads"}</p>
               {version.file_id && <div class="filebox"><Icon name="file" size={40} /><div><strong>{version.file_name}</strong><p class="hash">{formatSize(version.file_size ?? 0)}. SHA-512 <code>{version.sha512}</code></p></div><a class="btn primary" href={dlUrl(version)}><Icon name="down" />Download</a></div>}
               <h3>What changed</h3>
               {version.changelog.trim() ? <div class="prose">{raw(renderMarkdown(version.changelog))}</div> : <p class="muted">The author didn't write what changed.</p>}
@@ -272,7 +282,6 @@ export const ProjectPage: FC<{
           <section><h2>Where AI helped</h2><p>{!p.ai_stated ? "The author hasn't said yet." : p.ai === "none" ? "The author says no AI was used." : `${AI_LABEL[p.ai]}. ${p.ai_note}`}</p></section>
           <section><h2>Details</h2>
             <dl>
-              <div><dt>Author</dt><dd><a href={`/user/${p.owner}`}>{p.owner}</a></dd></div>
               <div><dt>License</dt><dd>{LICENSES[p.license] ?? p.license}</dd></div>
               {p.published_at && <div><dt>Published</dt><dd>{timeAgo(p.published_at)}</dd></div>}
               <div><dt>Updated</dt><dd>{timeAgo(p.updated_at)}</dd></div>
@@ -281,7 +290,7 @@ export const ProjectPage: FC<{
           {!owner && p.status === "published" && (user ? <button type="button" class="btn ghost small" data-dialog="report"><Icon name="flag" />Report this project</button> : <a class="btn ghost small" href={login}><Icon name="flag" />Report this project</a>)}
         </aside>
       </div>
-      {more.length > 0 && tab === "about" && <section class="wrap band more"><h2>More from {p.owner}</h2><ul>{more.map((m) => <li><a href={projectUrl(m)}><ProjectIcon p={m} /><span><b>{m.title}</b>{m.summary}</span></a></li>)}</ul></section>}
+      {more.length > 0 && tab === "about" && <section class="wrap band"><h2>More from {p.owner}</h2><Rows>{more.map((m) => <ProjectRow p={m} known={known} />)}</Rows></section>}
 
       {latest && <Dialog id="get" title={`Download ${p.title}`}>
         <form class="stack" data-get={JSON.stringify(data)}>
@@ -317,16 +326,17 @@ export const CollectionLinks: FC<{ lists: Collection[] }> = ({ lists }) => (
   <ul class="lists">{lists.map((c) => <li><a href={`/list/${c.id}`}><Icon name="save" size={30} /><span><b>{c.name}</b>{c.items === 1 ? "1 project" : `${c.items} projects`}{c.public ? "" : ", only you can see it"}</span></a></li>)}</ul>
 );
 
-export const UserPage: FC<{ who: User; projects: Project[]; lists: Collection[]; tags: TagMap; known: string[]; self: boolean }> = ({ who, projects, lists, tags, known, self }) => (
-  <>
+export const UserPage: FC<{ who: User; projects: Project[]; lists: Collection[]; tags: TagMap; known: string[]; self: boolean }> = ({ who, projects, lists, tags, known, self }) => {
+  const downloads = projects.reduce((a, p) => a + p.downloads, 0);
+  return (<>
     <div class="page-head"><div class="wrap"><Avatar u={who} size="l" /><div><h1>{who.username}</h1><p>{who.bio || (self ? "You haven't written a bio yet." : `Joined ${timeAgo(who.created_at)}.`)}</p>
-      <p class="figures"><b>{projects.length}</b> {projects.length === 1 ? "project" : "projects"} <b>{formatCount(projects.reduce((a, p) => a + p.downloads, 0))}</b> downloads</p></div>{self && <a class="btn" href="/settings">Edit profile</a>}</div></div>
+      <p class="figures"><b>{projects.length}</b> {projects.length === 1 ? "project" : "projects"} <b>{formatCount(downloads)}</b> {downloads === 1 ? "download" : "downloads"}</p></div>{self && <a class="btn" href="/settings">Edit profile</a>}</div></div>
     <div class="wrap band">
       {lists.length > 0 && <section><h2>Lists</h2><CollectionLinks lists={lists} /></section>}
       <section><h2>Projects</h2>{projects.length ? <Rows>{projects.map((p) => <ProjectRow p={p} tags={tags.get(p.id)} known={known} showType />)}</Rows> : <p class="muted">No public projects yet.</p>}</section>
     </div>
-  </>
-);
+  </>);
+};
 
 export const ListPage: FC<{ c: Collection; projects: Project[]; tags: TagMap; known: string[]; self: boolean }> = ({ c, projects, tags, known, self }) => (
   <>

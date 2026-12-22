@@ -19,15 +19,8 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") for (const
 
 for (const f of $$("[data-confirm]")) f.addEventListener("submit", (e) => { if (!confirm(f.dataset.confirm)) e.preventDefault(); });
 
-// Front page: the ball leaves the search box, then the results load.
-const throwForm = document.querySelector("[data-throw]");
-throwForm?.addEventListener("submit", (e) => {
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches || throwForm.classList.contains("thrown")) return;
-  e.preventDefault();
-  throwForm.classList.add("thrown");
-  setTimeout(() => throwForm.submit(), 480);
-});
-addEventListener("pageshow", () => throwForm?.classList.remove("thrown"));
+// Rex only loads on pages that have him.
+if (document.querySelector("[data-rex]")) import("/rex.js").catch(() => {});
 
 // Search filters apply as soon as one changes. Empty fields stay out of the address.
 const filters = document.querySelector("[data-filters]");

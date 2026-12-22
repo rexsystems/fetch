@@ -1,10 +1,12 @@
 # Fetch: design direction
 
-**Reading this as:** a download library for people who run Minecraft servers, in the voice of a big, serious dog who brings things back. Dial: ENERGY 3 / RHYTHM 3 / MOTION 2.
+**Reading this as:** a download library for people who run Minecraft servers, in the voice of a big, serious dog who brings things back. Dial: ENERGY 3 / RHYTHM 3 / MOTION 3.
 
 ## Who it belongs to
 
-Fetch is named after what Rex does. Rex is the RexSystems dog, and the photo is really him. He appears where something is brought back or can't be found: the front page, empty results, and missing pages. Nowhere else, so he keeps his weight.
+Fetch is named after what Rex does. Rex is the RexSystems dog. He is drawn as pixel art, with the shapes traced by hand over a photo of him: the white blaze, the black ears, the tan marks above tired eyes, the freckled muzzle. He appears where something is brought back or can't be found: the front page, empty results, and missing pages. Nowhere else, so he keeps his weight.
+
+`tools/rex.py` draws him in layers and packs them for `public/rex.js`. He is 144 by 152 pixels and always shown at a whole-number size, so his pixels stay square.
 
 ## Color, and why
 
@@ -26,21 +28,27 @@ Red only means "blocked" or "deletes something". Nothing else gets a color.
 
 ## Motif
 
-Pixels against a photo. Every icon is drawn on a 10 by 10 grid in `src/views/icons.ts`, like the items in the game, and so is the ball. The throw line is made of square dots. Rex is the only thing that isn't pixels.
+Everything is pixels. Every icon is drawn on a 10 by 10 grid in `src/views/icons.ts`, like the items in the game, and so is the ball. Things you pick (cards, slots, panels) sit in a pixel frame whose corners step in by one.
+
+**The hotbar** says which page you are on: slots in a frame, and the one you hold is yellow and sticks out. It is used on a project (About, Versions, Changes, Gallery), where it stays in reach while you scroll, and for page numbers under long lists.
+
+**A project's own icon, blown up** until its pixels show, colors its card and the top of its page. It is the only decoration, and it belongs to that project.
 
 ## Layout
 
-- The front page changes shape at every section: a photo hero, one lead project with a tight list beside it, a dark band of categories, a yellow band about AI, then plain rows.
-- Lists are rows, not cards, because people compare versions and downloads down a column. A grid view is there for looking at icons.
-- Radius: 14px for things you type in or press hardest, 8px for small controls, 4px for labels. Pixel things have none.
+- The front page changes shape at every section: Rex, one lead project with a tight list beside it, a dark band of categories, cards, a yellow band about AI, then plain rows.
+- Projects are cards, because people recognise a plugin by its icon. The whole card is the link. A list view is there for comparing downloads and versions down a column, and the choice is remembered.
+- Radius: 14px for things you type in or press hardest, 8px for small controls, 4px for labels. Anything in a pixel frame has none.
 - One shadow, only for what floats over the page: menus, suggestions and dialogs.
 
 ## Motion
 
-- The ball flies to Rex when you search. It confirms the search was sent.
+- The ball flies into Rex's mouth when you search. It confirms the search was sent. Press the ball and he brings it back.
+- Rex moves when you do: he watches the pointer, tilts his head while you type, and likes being petted. He greets you for about four seconds, then sits still until you do something. He stops when he is off screen.
+- The yellow slot slides to the tab you opened, where the browser supports it.
 - A thin bar runs along the top while a page loads.
 - Menus and dialogs open in 120ms so you see where they came from.
-- Nothing loops. Everything stops with `prefers-reduced-motion`.
+- Nothing loops on its own. With `prefers-reduced-motion`, Rex is a still picture and everything else stops too.
 
 ## Words
 

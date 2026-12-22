@@ -5,6 +5,7 @@ import { cleanReadme, parseRepo, summaryFrom } from "../src/lib/github";
 import { scanBytes } from "../src/lib/scan";
 import { compactVersions, slugify } from "../src/lib/util";
 import { buildZip } from "../src/routes/mcp";
+import { nearby } from "../src/views/pages";
 
 const zip = (f: Record<string, string>) => zipSync(Object.fromEntries(Object.entries(f).map(([k, v]) => [k, strToU8(v)])));
 const yml = "name: Homes\nversion: '1.2.0' # x\nmain: a.B\nfolia-supported: true\n";
@@ -88,5 +89,15 @@ describe("GitHub import", () => {
   it("finds what a plugin needs", async () => {
     const r = await scanBytes("plugin", zip({ "plugin.yml": "name: A\napi-version: '1.21'\ndepend: [Vault]\nsoftdepend:\n  - PlaceholderAPI\n  - LuckPerms\n" }));
     expect(r.detected).toMatchObject({ api: "1.21", depends: [{ name: "Vault", required: true }, { name: "PlaceholderAPI", required: false }, { name: "LuckPerms", required: false }] });
+  });
+});
+
+describe("page numbers", () => {
+  it("shows the ends and the neighbours, with 0 for a gap", () => {
+    expect(nearby(1, 3)).toEqual([1, 2, 3]);
+    expect(nearby(5, 9)).toEqual([1, 0, 4, 5, 6, 0, 9]);
+    expect(nearby(1, 9)).toEqual([1, 2, 0, 9]);
+    expect(nearby(3, 5)).toEqual([1, 2, 3, 4, 5]);
+    expect(nearby(4, 9)).toEqual([1, 2, 3, 4, 5, 0, 9]);
   });
 });

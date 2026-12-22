@@ -25,5 +25,5 @@ const esc = (s: string) => s.replace(/&(?!(?:[a-z]+|#\d+|#x[\da-f]+);)/gi, "&amp
 
 export function renderMarkdown(src: string): string {
   const html = filter.process(marked.parse(src, { async: false, gfm: true, breaks: false }));
-  return html.replace(/<a href="http/g, '<a rel="ugc nofollow noopener" href="http').replace(/<img /g, '<img loading="lazy" ').replace(/<pre>/g, '<pre tabindex="0">');
+  return html.replace(/<a href="http/g, '<a rel="ugc nofollow noopener" href="http').replace(/<img /g, '<img loading="lazy" ').replace(/<(pre|table)>/g, '<$1 tabindex="0">');
 }

@@ -13,7 +13,7 @@ function cacheKey(req: Request): Request | null {
   if (req.method !== "GET" || url.searchParams.has("m") || /^\/(login|signup|recover|list\/.*)$/.test(url.pathname)) return null;
   if (cookie(req, "__Host-fetch") || cookie(req, "fetch_session")) return null;
   const theme = cookie(req, "theme"), view = cookie(req, "view");
-  url.searchParams.set("__look", `${theme === "dark" || theme === "light" ? theme : "auto"}-${view === "cards" ? "cards" : "list"}`);
+  url.searchParams.set("__look", `${theme === "dark" || theme === "light" ? theme : "auto"}-${view === "list" ? "list" : "cards"}`);
   return new Request(url);
 }
 

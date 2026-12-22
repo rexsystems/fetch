@@ -7,7 +7,7 @@ import type { Finding } from "../lib/scan";
 import { formatSize, parseJson, timeAgo } from "../lib/util";
 import { Channel } from "./pages";
 import { DayChart } from "./studio";
-import { AiTag, Avatar, Copy, Field, Icon, Notice, ProjectIcon, StatusTag, media, projectUrl, type Tags } from "./ui";
+import { AiTag, Art, Avatar, Copy, Field, Icon, Notice, ProjectIcon, StatusTag, media, projectUrl, type Tags } from "./ui";
 
 export const AuthPage: FC<{ mode: "login" | "signup" | "recover"; next?: string; username?: string }> = ({ mode, next, username }) => {
   const q = next ? `?next=${encodeURIComponent(next)}` : "";
@@ -88,7 +88,7 @@ export const Manage: FC<{ p: Project; days: { day: number; downloads: number }[]
   const open = p.status === "draft" || p.status === "rejected";
   return (
     <>
-    <div class="project-band"><header class="wrap project-head"><ProjectIcon p={p} size="l" /><div><h1>{p.title}</h1><div class="tags"><StatusTag status={p.status} /><span class="tag">{TYPE_LABEL[p.type].one}</span><AiTag p={p} /></div></div><div class="project-actions"><a class="btn" href={projectUrl(p)}>{p.status === "published" ? "View page" : "Preview page"}</a></div></header></div>
+    <div class="project-band"><Art p={p} eager /><header class="wrap project-head"><ProjectIcon p={p} size="l" /><div><h1>{p.title}</h1><div class="tags"><StatusTag status={p.status} /><span class="tag">{TYPE_LABEL[p.type].one}</span><AiTag p={p} /></div></div><div class="project-actions"><a class="btn" href={projectUrl(p)}>{p.status === "published" ? "View page" : "Preview page"}</a></div></header></div>
     <div class="wrap manage">
       <nav class="side" aria-label="On this page">{open && <a href="#publish">Publish</a>}<a href="#versions">Versions</a><a href="#images">Images</a><a href="#page">Page</a><a href="#numbers">Downloads</a><a href="#remove">Remove</a></nav>
       <div class="manage-main">
