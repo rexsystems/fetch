@@ -31,7 +31,14 @@ impl Cx {
     fn cookie(&self, name: &str) -> String { self.header("Cookie").split(';').filter_map(|c| c.trim().split_once('=')).find(|c| c.0 == name).map(|c| c.1.to_string()).unwrap_or_default() }
     fn session_cookie(&self) -> &'static str { if self.core.local() { "fetch_session" } else { "__Host-fetch" } }
     fn set_session(&self, token: &str, days: i64) { self.cookies.borrow_mut().push(format!("{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}", self.session_cookie(), days * 86_400, if self.core.local() { "" } else { "; Secure" })) }
-    fn look(&self) -> Look { let t = self.cookie("theme"); Look { user: self.user.clone(), theme: if t == "dark" || t == "light" { t } else { "auto".into() }, base: self.core.base.clone(), sitekey: if self.core.local() { String::new() } else { self.core.env.var("TURNSTILE_SITEKEY").map(|v| v.to_string()).unwrap_or_default() }, css: CSS, js: JS } }
+    /// Where visits are counted: the Umami script, its site id, and its origin for the security policy.
+    fn stats(&self) -> Option<fetch_core::views::ui::Stats> {
+        let get = |k: &str| self.core.env.var(k).map(|v| v.to_string()).ok().filter(|v| !v.is_empty());
+        let (script, id) = (get("UMAMI_SCRIPT")?, get("UMAMI_ID")?);
+        let origin = script.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
+        Some(fetch_core::views::ui::Stats { script, id, origin })
+    }
+    fn look(&self) -> Look { let t = self.cookie("theme"); Look { user: self.user.clone(), theme: if t == "dark" || t == "light" { t } else { "auto".into() }, base: self.core.base.clone(), sitekey: if self.core.local() { String::new() } else { self.core.env.var("TURNSTILE_SITEKEY").map(|v| v.to_string()).unwrap_or_default() }, css: CSS, js: JS, stats: if self.core.local() { None } else { self.stats() } } }
     fn me(&self) -> Res<&User> { match &self.user { Some(u) => Ok(u), None => stop(401, "Log in first.") } }
     /// Someone who isn't logged in gets the same page as everyone else.
     fn everyone(&self) -> bool { self.method == Method::Get && self.cookie(self.session_cookie()).is_empty() && self.header("Authorization").is_empty() }
@@ -68,10 +75,12 @@ fn notice(m: &str) -> &'static str {
 #[inline(never)]
 fn page(cx: &Cx, status: u16, mut m: Meta, body: Markup) -> Res<Response> {
     if m.notice.is_empty() { m.notice = notice(cx.query.get("m")) }
-    let csp = if m.turnstile {
-        "default-src 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self'; font-src 'self'; img-src 'self' https: data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'"
-    } else { "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' https: data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'" };
-    send(layout(&cx.look(), m, body), "text/html; charset=utf-8", status, &[("Content-Security-Policy", csp), ("X-Frame-Options", "DENY"), ("Vary", "Cookie")])
+    let look = cx.look();
+    // Login pages take Turnstile and nothing else. Every other page may count the visit.
+    let (script, more) = if m.turnstile { (" https://challenges.cloudflare.com".to_string(), "; frame-src https://challenges.cloudflare.com".to_string()) } else { look.stats.as_ref().map(|s| (format!(" {}", s.origin), String::new())).unwrap_or_default() };
+    let connect = if m.turnstile { "" } else { &script };
+    let csp = format!("default-src 'none'; script-src 'self'{script}{more}; style-src 'self'; font-src 'self'; img-src 'self' https: data:; connect-src 'self'{connect}; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+    send(layout(&look, m, body), "text/html; charset=utf-8", status, &[("Content-Security-Policy", &csp), ("X-Frame-Options", "DENY"), ("Vary", "Cookie")])
 }
 fn failed(cx: &Cx, e: Oops) -> Res<Response> {
     let (status, msg) = match e { Oops::Said(Fail { status, msg }) => (status, msg), Oops::Bug(m) => { console_error!("{} {}: {m}", cx.method.to_string(), cx.path); (500, "It's our side, not yours. Try again in a moment.".into()) } };
@@ -326,7 +335,10 @@ async fn people(cx: &mut Cx, seg: &[&str]) -> Res<Response> {
             cx.later(async move { q!(core, "UPDATE notifications SET seen = 1 WHERE user_id = ? AND seen = 0 AND created_at <= ?", me, newest).run().await?; Ok(()) });
             page(cx, 200, Meta { title: "Notifications", ..Default::default() }, pages::notifications(&list))
         }).await,
-        ["settings"] => apart(settings(cx, None, None, "")).await,
+        ["settings"] => apart(settings(cx, "", None, None)).await,
+        ["settings", "tokens"] => go("/settings/keys", 302),
+        ["settings", "totp"] => go("/settings/security", 302),
+        ["settings", tab] if !tab.is_empty() => apart(settings(cx, tab, None, None)).await,
 
         ["manage"] => apart(async {
             let me = cx.me()?;
@@ -420,20 +432,34 @@ async fn show_project(cx: &Cx, kind: &str, slug: &str, rest: &[&str]) -> Res<Res
 fn mode(s: &str) -> Auth { match s { "signup" => Auth::Signup, "recover" => Auth::Recover, _ => Auth::Login } }
 fn auth_page(cx: &Cx, m: Auth, name: &str, error: &str, status: u16) -> Res<Response> { page(cx, status, Meta { title: m.title(), hidden: true, error, turnstile: !cx.core.local(), ..Default::default() }, account::auth(m, cx.query.get("next"), name, &cx.look().sitekey)) }
 
-async fn settings(cx: &Cx, new_key: Option<&str>, setup: Option<&str>, said: &str) -> Res<Response> {
+async fn settings(cx: &Cx, tab: &str, new_key: Option<&str>, setup: Option<&str>) -> Res<Response> {
+    use account::{Setting, TABS};
     let c = &cx.core;
     let u = cx.me()?;
-    let here = sha256(&cx.cookie(cx.session_cookie()));
-    let r = c.batch(vec![
-        q!(c, "SELECT id, name, hint, scopes, created_at, last_used_at, expires_at FROM tokens WHERE user_id = ? ORDER BY created_at DESC", &u.id), q!(c, "SELECT id, name, created_at FROM oauth_grants WHERE user_id = ? ORDER BY created_at DESC", &u.id),
-        q!(c, "SELECT id, agent, created_at, (id_hash = ?) AS here FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY here DESC, created_at DESC LIMIT 20", here, &u.id, now()), q!(c, format!("SELECT {CARD} FROM project_members m JOIN projects p ON p.id = m.project_id JOIN users u ON u.id = p.owner_id WHERE m.user_id = ? AND m.accepted = 0"), &u.id),
-    ]).await?;
-    let mut error = said.to_string();
-    let offers = if u.modrinth_user.is_none() { None } else {
-        let mine: Vec<String> = projects_of(c, &u.id, true).await?.into_iter().map(|p| p.title.to_lowercase()).collect();
-        Some(match remote::list_modrinth(u).await { Ok(l) => l.into_iter().map(|(p, kind)| Offer { here: mine.contains(&cut(&p.title, 64).to_lowercase()), id: p.id, title: p.title, kind }).collect(), Err(Oops::Said(f)) => { error = f.msg; vec![] } Err(e) => return Err(e) })
-    };
-    page(cx, if error.is_empty() { 200 } else { 400 }, Meta { title: "Settings", error: &error, ..Default::default() }, account::settings(account::Settings { user: u, keys: &r[0].results::<Key>()?, apps: &r[1].results::<App>()?, sessions: &r[2].results::<Session>()?, new_key, code: &remote::modrinth_code(c, u).await?, modrinth: offers.as_deref(), setup, invites: &r[3].results::<Project>()? }))
+    let Some((_, _, title)) = TABS.iter().find(|t| t.0 == tab) else { return stop(404, "The page may have moved, or the link is wrong.") };
+    let show = |error: &str, s: Setting| page(cx, if error.is_empty() { 200 } else { 400 }, Meta { title: &format!("{title}, Settings"), hidden: true, error, ..Default::default() }, account::settings(u, s));
+    match tab {
+        "" => {
+            let invites: Vec<Project> = q!(c, format!("SELECT {CARD} FROM project_members m JOIN projects p ON p.id = m.project_id JOIN users u ON u.id = p.owner_id WHERE m.user_id = ? AND m.accepted = 0"), &u.id).all().await?;
+            show("", Setting::Profile { invites: &invites, theme: &cx.look().theme, list: cx.cookie("view") == "list" })
+        }
+        "security" => {
+            let sessions: Vec<Session> = q!(c, "SELECT id, agent, created_at, (id_hash = ?) AS here FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY here DESC, created_at DESC LIMIT 20", sha256(&cx.cookie(cx.session_cookie())), &u.id, now()).all().await?;
+            show("", Setting::Security { sessions: &sessions, setup })
+        }
+        "keys" => {
+            let keys: Vec<Key> = q!(c, "SELECT id, name, hint, scopes, created_at, last_used_at, expires_at FROM tokens WHERE user_id = ? ORDER BY created_at DESC", &u.id).all().await?;
+            show("", Setting::Keys { keys: &keys, new_key })
+        }
+        "ai" => show("", Setting::Ai { apps: &q!(c, "SELECT id, name, created_at FROM oauth_grants WHERE user_id = ? ORDER BY created_at DESC", &u.id).all::<App>().await?, base: &c.base }),
+        _ => {
+            if u.modrinth_user.is_none() { return show("", Setting::Import { code: &remote::modrinth_code(c, u).await?, modrinth: None }) }
+            let mine: Vec<String> = projects_of(c, &u.id, true).await?.into_iter().map(|p| p.title.to_lowercase()).collect();
+            let (error, list) = match remote::list_modrinth(u).await { Ok(l) => (String::new(), l), Err(Oops::Said(f)) => (f.msg, vec![]), Err(e) => return Err(e) };
+            let offers: Vec<Offer> = list.into_iter().map(|(p, kind)| Offer { here: mine.contains(&cut(&p.title, 64).to_lowercase()), id: p.id, title: p.title, kind }).collect();
+            show(&error, Setting::Import { code: "", modrinth: Some(&offers) })
+        }
+    }
 }
 
 async fn in_project(cx: &Cx, id: &str, vid: &str) -> Res<(Project, Version)> { let r = own_version(&cx.core, vid, cx.me()?).await?; if r.0.id == id { Ok(r) } else { stop(404, "There's no version here.") } }
@@ -613,25 +639,28 @@ async fn post(cx: &mut Cx, seg: &[&str], f: &Params) -> Res<Response> {
         ["manage", id, "versions", vid, "delete"] => apart(async { let (p, v) = in_project(cx, id, vid).await?; delete_version(&c, &p, &v).await?; at(&p, "deleted") }).await,
 
         ["settings", "profile"] => apart(async { q!(c, "UPDATE users SET bio = ? WHERE id = ?", cut(f.get("bio").trim(), 160), &u.id).run().await?; done("/settings?m=saved".into()) }).await,
-        ["settings", "tokens"] => apart(async { let key = new_key(&c, &u.id, f.get("name"), &f.all("scope"), f.get("days").parse().unwrap_or(0)).await?; settings(cx, Some(&key), None, "").await }).await,
-        ["settings", "tokens", "delete"] => apart(async { q!(c, "DELETE FROM tokens WHERE id = ? AND user_id = ?", f.get("id"), &u.id).run().await?; done("/settings?m=deleted#keys".into()) }).await,
-        ["settings", "apps", "revoke"] => apart(async { q!(c, "DELETE FROM oauth_grants WHERE id = ? AND user_id = ?", f.get("id"), &u.id).run().await?; done("/settings?m=revoked#apps".into()) }).await,
-        ["settings", "sessions", "end"] => apart(async { q!(c, "DELETE FROM sessions WHERE id = ? AND user_id = ?", f.get("id"), &u.id).run().await?; done("/settings?m=done#security".into()) }).await,
-        ["settings", "modrinth"] => apart(async { remote::link_modrinth(&c, u, f.get("name").trim()).await?; done("/settings?m=linked#modrinth".into()) }).await,
+        ["settings", "tokens"] => apart(async { let key = new_key(&c, &u.id, f.get("name"), &f.all("scope"), f.get("days").parse().unwrap_or(0)).await?; settings(cx, "keys", Some(&key), None).await }).await,
+        ["settings", "tokens", "delete"] => apart(async { q!(c, "DELETE FROM tokens WHERE id = ? AND user_id = ?", f.get("id"), &u.id).run().await?; done("/settings/keys?m=deleted".into()) }).await,
+        ["settings", "apps", "revoke"] => apart(async { q!(c, "DELETE FROM oauth_grants WHERE id = ? AND user_id = ?", f.get("id"), &u.id).run().await?; done("/settings/ai?m=revoked".into()) }).await,
+        ["settings", "sessions", "end"] => apart(async {
+            if f.get("id") == "others" { q!(c, "DELETE FROM sessions WHERE user_id = ? AND id_hash != ?", &u.id, sha256(&cx.cookie(cx.session_cookie()))).run().await?; } else { q!(c, "DELETE FROM sessions WHERE id = ? AND user_id = ?", f.get("id"), &u.id).run().await?; }
+            done("/settings/security?m=done".into())
+        }).await,
+        ["settings", "modrinth"] => apart(async { remote::link_modrinth(&c, u, f.get("name").trim()).await?; done("/settings/import?m=linked".into()) }).await,
         ["settings", "modrinth", "import"] => apart(async { if !AI.iter().any(|a| a.0 == f.get("ai")) { return stop(400, "Say how AI was used first.") } let p = remote::import_modrinth(&c, u, f.get("id"), f.get("ai")).await?; at(&p, "imported") }).await,
         ["settings", "totp"] => apart(async {
             if u.totp_on == 1 { return stop(400, "Two-step login is already on.") }
             let s = fetch_core::totp::new_secret();
             q!(c, "UPDATE users SET totp = ?, totp_last = 0 WHERE id = ? AND totp_on = 0", &s, &u.id).run().await?;
-            settings(cx, None, Some(&s), "").await
+            settings(cx, "security", None, Some(&s)).await
         }).await,
         ["settings", "totp", "on"] => apart(async {
             if !use_code(&c, &u.id, f.get("code")).await? { return stop(400, "That code isn't right. Wait for the next one and try again.") }
             q!(c, "UPDATE users SET totp_on = 1 WHERE id = ? AND totp IS NOT NULL", &u.id).run().await?;
-            done("/settings?m=totp#security".into())
+            done("/settings/security?m=totp".into())
         }).await,
-        ["settings", "totp", "off"] => apart(async { sure(cx, f.get("password")).await?; q!(c, "UPDATE users SET totp = NULL, totp_on = 0 WHERE id = ?", &u.id).run().await?; done("/settings?m=nototp#security".into()) }).await,
-        ["settings", "password"] => apart(async { sure(cx, f.get("old")).await?; change_password(&c, &u.id, f.get("password")).await?; cx.set_session(&start_session(&c, &u.id, &cx.header("User-Agent")).await?, SESSION_DAYS); done("/settings?m=password".into()) }).await,
+        ["settings", "totp", "off"] => apart(async { sure(cx, f.get("password")).await?; q!(c, "UPDATE users SET totp = NULL, totp_on = 0 WHERE id = ?", &u.id).run().await?; done("/settings/security?m=nototp".into()) }).await,
+        ["settings", "password"] => apart(async { sure(cx, f.get("old")).await?; change_password(&c, &u.id, f.get("password")).await?; cx.set_session(&start_session(&c, &u.id, &cx.header("User-Agent")).await?, SESSION_DAYS); done("/settings/security?m=password".into()) }).await,
         ["settings", "delete"] => apart(async {
             sure(cx, f.get("password")).await?;
             for p in projects_of(&c, &u.id, true).await? { if p.owner_id == u.id { delete_project(&c, &p).await? } }

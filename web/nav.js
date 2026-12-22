@@ -38,11 +38,11 @@ const cards = (n = 12) => el("ul.rows.cards", { "aria-hidden": "true" }, Array.f
 const lines = (list) => list.map((w) => el("p", {}, bone(w)));
 
 function skeleton(u, a) {
+  if (a?.hasAttribute("data-tab")) return null; // the slot moves at once, the page under it follows
   const [first, slug] = u.pathname.split("/").filter(Boolean);
   if (slug && /^(plugin|mod|resourcepack|datapack|shader|modpack)$/.test(first)) {
     // The card you pressed already has the name, the summary and the picture.
-    const from = a?.closest(".row, .lead-main, .lead-side li, .needs li") ?? $(".project-band"), was = a?.hasAttribute("data-tab");
-    if (was) return null;
+    const from = a?.closest(".row, .lead-main, .lead-side li, .needs li") ?? $(".project-band");
     const pic = from?.querySelector(".pic")?.cloneNode(true), art = from?.querySelector(".art")?.cloneNode(true), title = a?.textContent && a.hasAttribute("data-project") && a.textContent !== "Read about it" ? a.textContent : from?.querySelector("h2, h3")?.textContent;
     if (pic) { pic.className = pic.className.replace(/pic-(s|m|l)\b/, "pic-xl"); pic.removeAttribute("loading"); }
     return el("div.waiting", { "aria-hidden": "true" },
@@ -68,7 +68,7 @@ function put(html, url, { scroll, tab } = {}) {
   const doc = new DOMParser().parseFromString(html, "text/html"), main = $("#main", doc);
   const same = (s, k) => $(s, doc)?.getAttribute(k) === $(s)?.getAttribute(k);
   // A new release of the site, or something that isn't one of our pages: load it the ordinary way.
-  if (!main || !same('script[type="module"]', "src") || !same('link[rel="stylesheet"]', "href") || $('script[src*="turnstile"]', doc)) { location.assign(url); return; }
+  if (!main || !same('script[type="module"]', "src") || !same('link[rel="stylesheet"]', "href") || $('script[src*="turnstile"]', doc) || ($("script[data-website-id]", doc) && !$("script[data-website-id]"))) { location.assign(url); return; }
   const change = () => {
     const typed = document.activeElement?.id === "tq" ? $("#tq") : null, text = typed?.value;
     document.title = doc.title;
@@ -133,6 +133,7 @@ export function show(r, keepAddress) {
   if (!plain(end)) return location.assign(r.url);
   if (!keepAddress) { remember(); history[same ? "replaceState" : "pushState"]({ y: same ? y : 0 }, "", end); }
   put(r.html, keepAddress ? location.href : end.href, same ? { scroll: y } : {});
+  $("[data-see]")?.scrollIntoView({ block: "center" }); // what the form was for: a new key, a QR code
   return m;
 }
 /** The same page again, with what's new on it. */

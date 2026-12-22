@@ -67,65 +67,113 @@ pub fn authorize(app: &str, host: &str, handle: &str, user: &User) -> Markup {
     } }
 }
 
-/// What Settings needs to know.
-pub struct Settings<'a> {
-    pub user: &'a User, pub keys: &'a [Key], pub apps: &'a [App], pub sessions: &'a [Session], pub new_key: Option<&'a str>, pub code: &'a str, pub modrinth: Option<&'a [Offer]>,
-    /// The secret of a second step that is being set up.
-    pub setup: Option<&'a str>, pub invites: &'a [Project],
+/// The pages of Settings: address, icon, short name for the slot.
+pub const TABS: &[(&str, &str, &str)] = &[("", "user", "Profile"), ("security", "protection", "Security"), ("keys", "key", "API keys"), ("ai", "link", "AI"), ("import", "down", "Import")];
+
+/// One page of Settings, and what it needs to know.
+pub enum Setting<'a> {
+    Profile { invites: &'a [Project], theme: &'a str, list: bool },
+    /// `setup` is the secret of a second step that is being set up.
+    Security { sessions: &'a [Session], setup: Option<&'a str> },
+    Keys { keys: &'a [Key], new_key: Option<&'a str> },
+    Ai { apps: &'a [App], base: &'a str },
+    Import { code: &'a str, modrinth: Option<&'a [Offer]> },
+}
+
+/// What it is on the left, what you can do about it on the right.
+fn group(id: &str, title: &str, about: Markup, body: Markup) -> Markup {
+    html! { section.set id=(id) { div.set-about { h2 { (title) } (about) } div.paper { (body) } } }
 }
 
 #[inline(never)]
-pub fn settings(s: Settings) -> Markup {
-    let u = s.user;
-    html! { div.wrap.manage {
-        nav.side aria-label="On this page" { @for (id, t) in [("profile", "Profile"), ("keys", "API keys"), ("apps", "Connected AI"), ("modrinth", "Modrinth"), ("security", "Security"), ("remove", "Delete account")] { a href={ "#" (id) } { (t) } } }
-        div.manage-main {
-            h1 { "Settings" }
-            @if !s.invites.is_empty() { section { h2 { "Invitations" } ul.plain { @for p in s.invites { li { div { strong { (p.title) } p.muted { (p.owner) " wants you to work on it together." } } form.buttons method="post" action={ "/manage/" (p.id) "/join" } { button.btn.primary name="do" value="accept" type="submit" { "Accept" } button.btn name="do" value="decline" type="submit" { "No thanks" } } } } } } }
-            section id="profile" { h2 { "Profile" }
-                div.drop.drop-round data-upload="/settings/avatar" data-accept="image/*" { (avatar(&u.username, u.avatar_key.as_deref(), Pic::L)) span { "Change picture" } }
-                form.stack method="post" action="/settings/profile" { (field("Bio", "bio", "", html! { input id="bio" name="bio" maxlength="160" value=(u.bio) data-count; })) button.btn.primary type="submit" { "Save profile" } }
-            }
-            section id="keys" { h2 { "API keys" }
-                p { "For scripts, CI and tools that can't open a login page. " a href="/api" { "Read the API guide" } }
-                @if let Some(k) = s.new_key { (notice("good", html! { p { "Copy it now. It's shown once." } (copy(k)) })) }
-                @if !s.keys.is_empty() { ul.plain { @for k in s.keys { li { div { strong { (k.name) } p.muted { "Ends in " (k.hint) ". " @if let Some(t) = k.last_used_at { "Used " (ago(t)) } @else { "Never used" } @if let Some(t) = k.expires_at { (if t < now() { ". Expired" } else { ". Works until " }) @if t >= now() { (short_date(t / DAY)) } } }
-                    p.tags { @for sc in SCOPES.iter().filter(|x| k.scopes.split(' ').any(|y| y == x.0)) { span.tag { (sc.1) } } } } form method="post" action="/settings/tokens/delete" data-gone="li" data-confirm={ "Delete the key \"" (k.name) "\"? Whatever uses it stops working." } { input type="hidden" name="id" value=(k.id); button.btn type="submit" { "Delete" } } } } } }
-                details.panel open[s.keys.is_empty() && s.new_key.is_none()] { summary { "Make a key" } form.stack method="post" action="/settings/tokens" {
-                    (field("Name", "kname", "What will use it?", html! { input id="kname" name="name" placeholder="GitHub Actions" required maxlength="60"; }))
-                    fieldset.field { legend { "What it may do" } @for (id, l, d) in SCOPES { label.check.option { input type="checkbox" name="scope" value=(id) checked[*id == "read" || *id == "drafts"]; span { strong { (l) } (d) } } } }
-                    (field("Stops working after", "kdays", "", select("kdays", "days", [("0", "Never"), ("30", "30 days"), ("90", "90 days"), ("365", "A year")], "90")))
-                    button.btn.primary type="submit" { "Make a key" }
-                } }
-            }
-            section id="apps" { h2 { "Connected AI" }
-                @if s.apps.is_empty() { p { "Nothing is connected. " a href="/connect" { "Connect your AI" } } } @else { ul.plain { @for a in s.apps { li { div { strong { (a.name) } p.muted { "Allowed " (ago(a.created_at)) } } form method="post" action="/settings/apps/revoke" data-gone="li" { input type="hidden" name="id" value=(a.id); button.btn type="submit" { "Disconnect" } } } } } }
-            }
-            section id="modrinth" { h2 { "Bring projects from Modrinth" }
-                @match s.modrinth {
-                    None => { ol { li { "Put this code in your Modrinth bio: " (copy(s.code)) } li { "Save your profile on Modrinth." } li { "Type your Modrinth username here. You can remove the code afterwards." } }
-                        form.inline method="post" action="/settings/modrinth" { input name="name" aria-label="Modrinth username" required; button.btn type="submit" { "Check my bio" } } }
-                    Some([]) => { p { "Your Modrinth account has no projects that fit here." } }
-                    Some(list) => { p { "Each one becomes a draft here, with its icon and three newest versions. Say how AI was used, then import." }
-                        ul.plain { @for m in list { li { div { strong { (m.title) } p.muted { (m.kind.one()) } } @if m.here { span.muted { "Already here" } } @else { form.inline method="post" action="/settings/modrinth/import" { input type="hidden" name="id" value=(m.id); (select(&format!("ai-{}", m.id), "ai", std::iter::once(("", "AI use")).chain(AI.iter().copied()), "")) button.btn type="submit" { "Import" } } } } } } }
-                }
-            }
-            section id="security" { h2 { "Security" }
-                h3 { "Two-step login" }
-                @if u.totp_on == 1 { p { "On. Logging in asks for a code from your phone." } form.inline method="post" action="/settings/totp/off" { (secret("tp", "password", false)) button.btn type="submit" { "Turn off" } } }
-                @else if let Some(sec) = s.setup {
-                    @let (n, d) = crate::totp::qr(&crate::totp::uri(sec, &u.username));
-                    div.qr { svg viewBox={ "-2 -2 " (n + 4) " " (n + 4) } role="img" aria-label="QR code for your authenticator app" shape-rendering="crispEdges" { rect x="-2" y="-2" width=(n + 4) height=(n + 4) fill="#fff" {} path d=(d) fill="#0e1430" {} }
-                        div { p { "Scan it with an authenticator app, then type the code it shows. If you can't scan, enter this by hand:" } (copy(sec)) form.inline method="post" action="/settings/totp/on" { input.code name="code" aria-label="Code from the app" required inputmode="numeric" autocomplete="one-time-code" maxlength="7"; button.btn.primary type="submit" { "Turn on" } } } }
-                } @else { p { "Ask for a code from your phone when someone logs in, so a stolen password isn't enough." } form method="post" action="/settings/totp" { button.btn type="submit" { (i("phone")) "Set it up" } } }
-                h3 { "Where you're logged in" }
-                ul.plain { @for x in s.sessions { li { div { strong { (x.agent) } p.muted { (if x.here == 1 { "This one" } else { "Logged in" }) " " (ago(x.created_at)) } } @if x.here == 0 { form method="post" action="/settings/sessions/end" data-gone="li" { input type="hidden" name="id" value=(x.id); button.btn type="submit" { "Log out" } } } } } }
-                h3 { "Password" }
-                form.stack method="post" action="/settings/password" { (field("Current password", "old", "", secret("old", "old", false))) (field("New password", "new", "At least 10 characters. Logs out your other devices.", secret("new", "password", true))) button.btn type="submit" { "Change password" } }
-            }
-            section.danger id="remove" { h2 { "Delete account" } form method="post" action="/settings/delete" data-hard { p { "Deletes your account, every project and every file. This can't be undone. Enter your password to confirm." } div.inline { (secret("dp", "password", false)) button.btn.bad type="submit" { "Delete account" } } } }
-        }
-    } }
+pub fn settings(u: &User, s: Setting) -> Markup {
+    let at = match &s { Setting::Profile { .. } => "", Setting::Security { .. } => "security", Setting::Keys { .. } => "keys", Setting::Ai { .. } => "ai", Setting::Import { .. } => "import" };
+    html! {
+        div.page-head.settings-head { div.wrap { (avatar(&u.username, u.avatar_key.as_deref(), Pic::M)) div { h1 { "Settings" } p { (u.username) ", here since " (short_date(u.created_at / DAY)) } } a.btn href={ "/user/" (u.username) } { "See your profile" } } }
+        nav.wrap.tabs aria-label="Settings" { div.hotbar { @for (to, ic, t) in TABS { a href=(if to.is_empty() { "/settings".into() } else { format!("/settings/{to}") }) aria-current=[(*to == at).then_some("page")] data-tab { (i(ic)) span { (t) } } } } }
+        div.wrap.sets { @match s {
+            Setting::Profile { invites, theme, list } => (profile(u, invites, theme, list)),
+            Setting::Security { sessions, setup } => (security(u, sessions, setup)),
+            Setting::Keys { keys, new_key } => (api_keys(keys, new_key)),
+            Setting::Ai { apps, base } => (group("apps", "Connected AI", html! { p { "Assistants you let in. They can write drafts and suggest changes. They can't publish or delete." } }, html! {
+                @if apps.is_empty() { p { "Nothing is connected yet. Add this address to your assistant as a custom connector:" } (copy(&format!("{base}/mcp"))) p { a href="/connect" { "How to connect it, step by step" } } }
+                @else { ul.plain { @for a in apps { li { div { strong { (a.name) } p.muted { "Allowed " (ago(a.created_at)) } } form method="post" action="/settings/apps/revoke" data-gone="li" data-confirm={ "Disconnect " (a.name) "? It has to ask you again before it can do anything." } { input type="hidden" name="id" value=(a.id); button.btn type="submit" { "Disconnect" } } } } } p { "To add another one: " a href="/connect" { "connect your AI" } } }
+            })),
+            Setting::Import { code, modrinth } => (import(code, modrinth)),
+        } }
+    }
+}
+
+#[inline(never)]
+fn profile(u: &User, invites: &[Project], theme: &str, list: bool) -> Markup {
+    html! {
+        @if !invites.is_empty() { (group("invites", "Invitations", html! { p { "People who want to work on something with you." } }, html! { ul.plain { @for p in invites { li { (project_icon(p, Pic::S, true)) div { strong { (p.title) } p.muted { "From " (p.owner) } } form.buttons method="post" action={ "/manage/" (p.id) "/join" } { button.btn.primary name="do" value="accept" type="submit" { "Accept" } button.btn name="do" value="decline" type="submit" { "No thanks" } } } } } })) }
+        (group("profile", "Your profile", html! { p { "Everyone can see this on your page and next to your projects." } }, html! {
+            div.drop.drop-round data-upload="/settings/avatar" data-accept="image/*" { (avatar(&u.username, u.avatar_key.as_deref(), Pic::L)) div { span { "Change picture" } p.hint { "Square looks best. Up to 4 MB." } } }
+            form.stack method="post" action="/settings/profile" { (field("Bio", "bio", "", html! { textarea id="bio" name="bio" rows="2" maxlength="160" placeholder="What do you make?" data-count { (u.bio) } })) button.btn.primary type="submit" { "Save profile" } }
+        }))
+        (group("looks", "How Fetch looks", html! { p { "Only on this device. It changes as soon as you press." } }, html! {
+            fieldset.field { legend { "Colors" } div.segments { @for (v, t) in [("auto", "Like my device"), ("light", "Light"), ("dark", "Dark")] { label { input type="radio" name="theme" value=(v) checked[theme == v] data-set="theme"; span { (t) } } } } }
+            fieldset.field { legend { "Project lists" } div.segments { @for (v, t) in [("cards", "Cards"), ("list", "Rows")] { label { input type="radio" name="view" value=(v) checked[(v == "list") == list] data-set="view"; span { (t) } } } } }
+        }))
+    }
+}
+
+#[inline(never)]
+fn security(u: &User, sessions: &[Session], setup: Option<&str>) -> Markup {
+    let others = sessions.iter().filter(|x| x.here == 0).count();
+    html! {
+        (group("two-step", "Two-step login", html! { p { "Asks for a code from your phone, so a stolen password isn't enough." } }, html! {
+            @if u.totp_on == 1 { p.state { (i("check")) strong { "It's on." } } p { "Type your password to turn it off." } form.inline method="post" action="/settings/totp/off" { (secret("tp", "password", false)) button.btn type="submit" { "Turn off" } } }
+            @else if let Some(sec) = setup {
+                @let (n, d) = crate::totp::qr(&crate::totp::uri(sec, &u.username));
+                div.qr data-see { svg viewBox={ "-2 -2 " (n + 4) " " (n + 4) } role="img" aria-label="QR code for your authenticator app" shape-rendering="crispEdges" { rect x="-2" y="-2" width=(n + 4) height=(n + 4) fill="#fff" {} path d=(d) fill="#0e1430" {} }
+                    ol { li { "Scan this with an authenticator app. Can't scan? Type this in instead: " (copy(sec)) } li { "Type the six digits the app shows." form.inline method="post" action="/settings/totp/on" { input.code name="code" aria-label="Code from the app" required inputmode="numeric" autocomplete="one-time-code" maxlength="7"; button.btn.primary type="submit" { "Turn on" } } } } }
+            } @else { p.state { (i("phone")) strong { "It's off." } } form method="post" action="/settings/totp" { button.btn.primary type="submit" { "Set it up" } } }
+        }))
+        (group("password", "Password", html! { p { "Changing it logs out your other devices. If you forget it, the recovery code you saved when you signed up gets you back in." } }, html! {
+            form.stack method="post" action="/settings/password" { (field("Current password", "old", "", secret("old", "old", false))) (field("New password", "new", "At least 10 characters.", secret("new", "password", true))) button.btn.primary type="submit" { "Change password" } }
+        }))
+        (group("devices", "Where you're logged in", html! { p { "Something here you don't recognise? Log it out, then change your password." } }, html! {
+            ul.plain { @for x in sessions { li { div { strong { (x.agent) } p.muted { "Since " (ago(x.created_at)) } } @if x.here == 1 { span.tag.tag-published { "This device" } } @else { form method="post" action="/settings/sessions/end" data-gone="li" { input type="hidden" name="id" value=(x.id); button.btn type="submit" { "Log out" } } } } } }
+            @if others > 1 { form method="post" action="/settings/sessions/end" data-confirm="Log out everywhere except here?" { input type="hidden" name="id" value="others"; button.btn type="submit" { "Log out everywhere else" } } }
+        }))
+        (group("remove", "Delete account", html! { p { "Deletes your account, every project you own and every file. This can't be undone." } }, html! {
+            form method="post" action="/settings/delete" data-hard { p { "Type your password to confirm." } div.inline { (secret("dp", "password", false)) button.btn.bad type="submit" { "Delete account" } } }
+        }))
+    }
+}
+
+#[inline(never)]
+fn api_keys(keys: &[Key], new_key: Option<&str>) -> Markup {
+    html! {
+        @if let Some(k) = new_key { div data-see { (notice("good", html! { p { strong { "Your new key." } " Copy it now, because it's shown only once." } (copy(k)) })) } }
+        @if !keys.is_empty() { (group("keys", "Your keys", html! { p { "Delete a key and whatever uses it stops working at once." } }, html! { ul.plain { @for k in keys { @let dead = k.expires_at.is_some_and(|t| t < now()); li {
+            div { strong { (k.name) } @if dead { " " span.tag.tag-rejected { "Expired" } }
+                p.muted { "Ends in " code { (k.hint) } ". " @if let Some(t) = k.last_used_at { "Used " (ago(t)) "." } @else { "Never used." } @if let Some(t) = k.expires_at { @if !dead { " Works until " (short_date(t / DAY)) "." } } }
+                p.tags { @for sc in SCOPES.iter().filter(|x| k.scopes.split(' ').any(|y| y == x.0)) { span.tag { (sc.1) } } } }
+            form method="post" action="/settings/tokens/delete" data-gone="li" data-confirm={ "Delete the key \"" (k.name) "\"? Whatever uses it stops working." } { input type="hidden" name="id" value=(k.id); button.btn type="submit" { "Delete" } }
+        } } } })) }
+        (group("new-key", if keys.is_empty() { "Make a key" } else { "Make another key" }, html! { p { "For scripts, CI and tools that can't open a login page. Give it only what it needs." } p { a href="/api" { "Read the API guide" } } }, html! { form.stack method="post" action="/settings/tokens" {
+            (field("Name", "kname", "What will use it?", html! { input id="kname" name="name" placeholder="GitHub Actions" required maxlength="60"; }))
+            fieldset.field { legend { "What it may do" } @for (id, l, d) in SCOPES { label.check.option { input type="checkbox" name="scope" value=(id) checked[*id == "read" || *id == "drafts"]; span { strong { (l) } (d) } } } }
+            (field("Stops working after", "kdays", "", select("kdays", "days", [("30", "30 days"), ("90", "90 days"), ("365", "A year"), ("0", "Never")], "90")))
+            button.btn.primary type="submit" { "Make a key" }
+        } }))
+    }
+}
+
+#[inline(never)]
+fn import(code: &str, modrinth: Option<&[Offer]>) -> Markup {
+    html! {
+        (group("github", "From GitHub", html! { p { "Any public repository that's yours to share." } }, html! { p { "We read the README, icon, license and newest release, and make a draft from them." } a.btn.primary href="/import" { "Import a repository" } }))
+        (group("modrinth", "From Modrinth", html! { p { (match modrinth { None => "First show us that the Modrinth account is yours.", Some(_) => "Each one becomes a draft, with its icon and three newest versions." }) } }, html! { @match modrinth {
+            None => { ol.steps { li { "Put this code in your Modrinth bio: " (copy(code)) } li { "Save your profile on Modrinth." } li { "Type your Modrinth username here. You can remove the code afterwards."
+                form.inline method="post" action="/settings/modrinth" { input name="name" aria-label="Modrinth username" autocapitalize="none" spellcheck="false" required; button.btn.primary type="submit" { "Check my bio" } } } } }
+            Some([]) => { p { "Your Modrinth account has no projects that fit here." } }
+            Some(list) => { ul.plain { @for m in list { li { div { strong { (m.title) } p.muted { (m.kind.one()) } } @if m.here { span.muted { "Already here" } } @else { form.inline method="post" action="/settings/modrinth/import" { input type="hidden" name="id" value=(m.id); (select(&format!("ai-{}", m.id), "ai", std::iter::once(("", "Was AI used?")).chain(AI.iter().copied()), "")) button.btn type="submit" { "Import" } } } } } } }
+        } }))
+    }
 }
 
 // ---------------------------------------------------------------- moderation

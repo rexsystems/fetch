@@ -158,7 +158,7 @@ ok(!!code, "OAuth gives a code", r.s + r.t.slice(0, 300));
 const tk = await (await fetch(`${B}/oauth/token`, { method: "POST", body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: "https://claude.ai/api/mcp/auth_callback", client_id: reg.client_id, code_verifier: verifier, resource: `${B}/mcp` }) })).json();
 ok(!!tk.access_token, "OAuth gives a token", JSON.stringify(tk));
 ok((await tool("list_my_projects", {}, tk.access_token)).d.account === alice.name, "the token acts as the right account");
-r = await alice.get("/settings");
+r = await alice.get("/settings/ai");
 ok(r.t.includes("Test AI"), "Settings lists the connected AI");
 await alice.post("/settings/apps/revoke", { id: r.t.match(/apps\/revoke"[^>]*><input type="hidden" name="id" value="([^"]+)"/)[1] });
 ok((await rpc("tools/list", {}, tk.access_token)).s === 401, "disconnecting cuts it off");
@@ -227,19 +227,19 @@ const totp = (s, t = Math.floor(Date.now() / 30000)) => { const m = Buffer.alloc
 r = await mallory.post("/settings/totp", {}); if (r.loc) r = await mallory.get(r.loc);
 const sec = r.t.match(/data-copy="([A-Z2-7]{16,})"/)?.[1]; ok(!!sec, "set up a second step", r.s);
 await mallory.post("/settings/totp/on", { code: totp(sec, Math.floor(Date.now() / 30000) - 1) });
-ok((await mallory.get("/settings")).t.includes("Turn off"), "a code from the app turns it on");
+ok((await mallory.get("/settings/security")).t.includes("Turn off"), "a code from the app turns it on");
 const phone = new Client(); r = await phone.post("/login", { username: mallory.name, password: "correct horse battery" });
 const ticket = r.t.match(/name="ticket" value="([^"]+)"/)?.[1]; ok(!!ticket && !phone.jar.size, "the password alone isn't enough now", r.s);
 ok((await phone.post("/login/code", { ticket, code: "000000" })).s >= 400, "a wrong code is refused");
 const now6 = totp(sec); ok((await phone.post("/login/code", { ticket, code: now6 })).s === 303 && (await phone.get("/manage")).s === 200, "the right one gets in");
 const again = new Client(); r = await again.post("/login", { username: mallory.name, password: "correct horse battery" });
 ok((await again.post("/login/code", { ticket: r.t.match(/name="ticket" value="([^"]+)"/)[1], code: now6 })).s >= 400, "and works only once");
-r = await mallory.get("/settings"); const other = r.t.match(/sessions\/end"[^>]*><input type="hidden" name="id" value="([^"]+)"/)?.[1];
+r = await mallory.get("/settings/security"); const other = r.t.match(/sessions\/end"[^>]*><input type="hidden" name="id" value="([^"]+)"/)?.[1];
 await mallory.post("/settings/sessions/end", { id: other }); ok((await phone.get("/manage")).s === 302, "log out another device from Settings");
 
 // --- other pages, follow, report, recovery, deletion
 for (const p of ["/", "/plugins", "/resource-packs?ai=generated", "/datapacks", "/search?q=homes", "/connect", "/rules", "/privacy", "/api", "/login", "/signup", "/recover", `/user/${alice.name}`, "/sitemap.xml", "/robots.txt", "/llms.txt", `/resourcepack/${slug}/versions`, `/resourcepack/${slug}/version/${vid}`]) ok((await anonC.get(p)).s === 200, `page ${p.replace(slug, ":slug").replace(vid, ":vid")}`);
-for (const p of ["/manage", "/new", "/import", "/lists", "/notifications", "/following", "/settings", `/manage/${plug}`, vurl, `/manage/${plug}/versions/new`]) ok((await alice.get(p)).s === 200, `signed in ${p.replace(plug, ":id")}`);
+for (const p of ["/manage", "/new", "/import", "/lists", "/notifications", "/following", "/settings", "/settings/security", "/settings/keys", "/settings/ai", "/settings/import", `/manage/${plug}`, vurl, `/manage/${plug}/versions/new`]) ok((await alice.get(p)).s === 200, `signed in ${p.replace(plug, ":id")}`);
 ok((await anonC.get("/nope")).s === 404 && (await anonC.get("/manage")).s === 302, "missing pages and login redirect");
 await mallory.post(`/resourcepack/${slug}/follow`, { on: "1" });
 ok((await (await fetch(`${B}/api/v1/project/${slug}?again`)).json()).follows === 1, "follow");

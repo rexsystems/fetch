@@ -135,7 +135,10 @@ pub fn search_box(id: &str, placeholder: &str) -> Markup {
 
 /// Who is looking, and from where.
 #[derive(Clone, Default)]
-pub struct Look { pub user: Option<User>, pub theme: String, pub base: String, pub sitekey: String, pub css: &'static str, pub js: &'static str }
+pub struct Look { pub user: Option<User>, pub theme: String, pub base: String, pub sitekey: String, pub css: &'static str, pub js: &'static str, pub stats: Option<Stats> }
+/// Umami, which counts visits without cookies.
+#[derive(Clone)]
+pub struct Stats { pub script: String, pub id: String, pub origin: String }
 #[derive(Default)]
 pub struct Meta<'a> {
     pub title: &'a str, pub about: &'a str, pub path: &'a str, pub image: Option<String>, pub hidden: bool, pub notice: &'a str, pub error: &'a str, pub current: &'a str, pub home: bool, pub turnstile: bool,
@@ -171,6 +174,7 @@ pub fn layout(l: &Look, m: Meta, body: Markup) -> String {
                 link rel="stylesheet" href=(l.css);
                 script type="module" src=(l.js) {}
                 @if m.turnstile { script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer {} }
+                @if let Some(s) = l.stats.as_ref().filter(|_| !m.turnstile) { script defer src=(s.script) data-website-id=(s.id) data-exclude-search="true" data-exclude-hash="true" data-before-send="countable" {} }
                 @if let Some(d) = &m.data { script type="application/ld+json" { (PreEscaped(d.replace('<', "\\u003c"))) } }
             }
             body class=[m.home.then_some("is-home")] data-user=[user.map(|u| &u.username)] {

@@ -111,7 +111,7 @@ pub fn manage(m: Manage) -> Markup {
                 section id="share" { h2 { "Share" } p { "A badge for your README, kept up to date:" }
                     @if p.public() { p.badges { @for b in ["downloads", "version", "game"] { img src={ "/badge/" (p.slug) "/" (b) ".svg" } alt={ (b) " badge" } height="28"; } } }
                     (copy(&format!("[![Downloads]({0}/badge/{1}/downloads.svg)]({0}{2})", m.base, p.slug, p.url())))
-                    p { "Release from GitHub Actions or any script with one request, using an " a href="/settings#keys" { "API key" } ":" }
+                    p { "Release from GitHub Actions or any script with one request, using an " a href="/settings/keys" { "API key" } ":" }
                     pre.code tabindex="0" { "curl -T build/" (p.slug) (p.kind.ext()) " \\\n  -H \"Authorization: Bearer $FETCH_KEY\" \\\n  \"" (m.base) "/api/v1/project/" (p.slug) "/release?number=1.2.0&publish=1\"" }
                     p { a href="/api#release" { "How releases work" } }
                 }
@@ -168,7 +168,7 @@ pub fn version_form(p: &Project, v: Option<&Version>, known: &[String]) -> Marku
 #[inline(never)]
 pub fn new_project(kind: Option<Kind>) -> Markup {
     html! { div.wrap.slim { h1 { "New project" }
-        ul.ways { @for (href, ic, t, d) in [("/import", "code", "From GitHub", "We read your README and newest release."), ("/settings#modrinth", "down", "From Modrinth", "Bring over projects from your own account."), ("/connect", "link", "With your AI", "It writes the draft, you check it.")] { li { a href=(href) { (icon(ic, 40)) span { b { (t) } (d) } } } } }
+        ul.ways { @for (href, ic, t, d) in [("/import", "code", "From GitHub", "We read your README and newest release."), ("/settings/import", "down", "From Modrinth", "Bring over projects from your own account."), ("/connect", "link", "With your AI", "It writes the draft, you check it.")] { li { a href=(href) { (icon(ic, 40)) span { b { (t) } (d) } } } } }
         h2 { "Or start from scratch" }
         form.stack method="post" action="/new" {
             fieldset.field { legend { "What is it?" } div.type-pick { @for k in KINDS { label { input type="radio" name="type" value=(k.id()) required checked[kind == Some(k)]; (icon(k.id(), 40)) span { (k.one()) } } } } }

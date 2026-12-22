@@ -1,7 +1,7 @@
 // Starts everything. The site works without this file too, only slower and plainer.
 import { $, $$, cookie, el, icon, toast } from "./dom.js";
 import { busy, check, clearErrors, forms, send } from "./forms.js";
-import { refresh, start, visit } from "./nav.js";
+import { forget, refresh, start, visit } from "./nav.js";
 import { closePick, picks } from "./pick.js";
 import { palette, seen, suggests } from "./search.js";
 
@@ -34,6 +34,10 @@ function page(root) {
   for (const i of $$("img.pic, .gallery img, .thumbs img", root)) if (!i.complete) { i.classList.add("loading-img"); const ok = () => i.classList.remove("loading-img"); i.addEventListener("load", ok, { once: true }); i.addEventListener("error", ok, { once: true }); }
 }
 
+/** Umami asks this before it counts anything. Pages only you can see are none of its business. */
+const PRIVATE = /^\/(manage|settings|moderation|notifications|following|lists?|import|new|save|authorize)(\/|$)/, path = (u) => { try { return new URL(u, location.origin).pathname; } catch { return ""; } };
+globalThis.countable = (type, p) => (!p || PRIVATE.test(path(p.url)) ? null : PRIVATE.test(path(p.referrer)) ? { ...p, referrer: "" } : p);
+
 // ---------------------------------------------------------------- things that work the same everywhere
 
 addEventListener("click", async (e) => {
@@ -54,7 +58,7 @@ addEventListener("click", async (e) => {
   else if (d.view) { $("[data-rows]")?.classList.toggle("cards", d.view === "cards"); for (const o of $$("[data-view]")) o.setAttribute("aria-pressed", String(o === t)); cookie("view", d.view); }
   else if (d.palette !== undefined) palette();
   else if (d.reveal) { const i = document.getElementById(d.reveal), on = i.type === "password"; i.type = on ? "text" : "password"; t.textContent = on ? "Hide" : "Show"; t.setAttribute("aria-pressed", String(on)); }
-  else if (d.dl !== undefined) { toast("Rex is bringing it."); }
+  else if (d.dl !== undefined) { toast("Rex is bringing it."); globalThis.umami?.track("download", { file: decodeURIComponent(t.pathname.split("/").pop()) }); }
 });
 addEventListener("keydown", (e) => {
   const typing = e.target.matches?.("input, textarea, select, [contenteditable]");
@@ -62,6 +66,14 @@ addEventListener("keydown", (e) => {
   if (e.key === "Escape") for (const m of $$("details.menu[open]")) { m.open = false; $("summary", m).focus(); }
   // Chips and cards that are really checkboxes answer to Enter as well as Space.
   if (e.key === "Enter" && e.target.matches?.("input[type=checkbox], input[type=radio]") && !e.target.closest("[data-filters]")) { e.preventDefault(); e.target.click(); }
+});
+/** Settings: colors and lists change on the spot, and are remembered on this device. */
+addEventListener("change", (e) => {
+  const k = e.target.dataset?.set, v = e.target.value;
+  if (!k) return;
+  if (k === "theme") { if (v === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = v; }
+  cookie(k, v);
+  forget();
 });
 /** Filters apply as soon as one changes. */
 addEventListener("change", (e) => { const f = e.target.closest?.("[data-filters]"); if (f && e.target.name && e.target.name !== "q") f.requestSubmit(); });

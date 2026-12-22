@@ -62,7 +62,7 @@ npm test           # Rust tests
 npm run test:e2e   # the whole flow, against a running `npm run dev`
 ```
 
-It runs on Cloudflare Workers, with D1 for data and R2 for files. It fits the free plan: anything that needs more than 10 ms of CPU runs in a Durable Object (`src/heavy.rs`), and pages are cached for people who aren't logged in. To host your own copy, make those two, put their ids, your domain, `BASE_URL` and a [Turnstile](https://developers.cloudflare.com/turnstile/) sitekey in `wrangler.jsonc`, store the widget's secret with `npx wrangler secret put TURNSTILE_SECRET`, then run `npm run deploy`. Without that secret nobody can log in, which is on purpose. Your first admin is set by hand:
+It runs on Cloudflare Workers, with D1 for data and R2 for files. It fits the free plan: anything that needs more than 10 ms of CPU runs in a Durable Object (`src/heavy.rs`), and pages are cached for people who aren't logged in. To host your own copy, make those two, put their ids, your domain, `BASE_URL` and a [Turnstile](https://developers.cloudflare.com/turnstile/) sitekey in `wrangler.jsonc`, store the widget's secret with `npx wrangler secret put TURNSTILE_SECRET`, then run `npm run deploy`. Without that secret nobody can log in, which is on purpose. `UMAMI_SCRIPT` and `UMAMI_ID` count visits with your own [Umami](https://umami.is), so change or remove them. Your first admin is set by hand:
 
 ```bash
 npx wrangler d1 execute DB --remote --command "UPDATE users SET role = 'admin' WHERE username = 'you'"

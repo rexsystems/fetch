@@ -250,7 +250,7 @@ fn risky(b: &[u8]) -> Vec<&'static str> {
         let r = &b[i + 4..];
         let Some(r) = r.strip_prefix(b"s").unwrap_or(r).strip_prefix(b"://") else { return false };
         let host: Vec<&[u8]> = r[..r.len().min(15)].split(|c| *c == b'.').collect();
-        host.len() >= 4 && host[..3].iter().all(|p| (1..=3).contains(&p.len()) && p.iter().all(u8::is_ascii_digit)) && host[3].first().is_some_and(u8::is_ascii_digit)
+        host.len() >= 4 && host[..3].iter().all(|p| (1..=3).contains(&p.len()) && p.iter().all(u8::is_ascii_digit)) && host[3].first().is_some_and(u8::is_ascii_digit) && !matches!(host[0], b"127" | b"0")
     }) { out.push("Contacts a raw IP address") }
     if [&b".minecraft/launcher_accounts"[..], b"launcher_profiles.json", b"Local Storage/leveldb", b"Login Data"].iter().any(|n| has(n)) { out.push("Mentions files that hold logins") }
     out

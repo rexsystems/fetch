@@ -14,7 +14,7 @@ pub fn connect(base: &str, user: Option<&User>) -> Markup {
         div.doc-two {
             section { h2 { "Claude on the web, desktop or phone" } ol { li { "Open Settings, then Connectors, and add a custom connector." } li { "Paste the address above." } li { "Log in to Fetch when it asks, and allow the connection." } } }
             section { h2 { "Claude Code" } (copy(&format!("claude mcp add --transport http fetch {base}/mcp"))) p { "Then run " code { "/mcp" } " inside Claude Code to log in." } }
-            section { h2 { "Anything else that speaks MCP" } p { "Use the same address with \"Streamable HTTP\". If your app can't open a login page, " @if user.is_some() { a href="/settings#keys" { "make a key in Settings" } } @else { "sign up and make a key in Settings" } " and send it as " code { "Authorization: Bearer" } "." } }
+            section { h2 { "Anything else that speaks MCP" } p { "Use the same address with \"Streamable HTTP\". If your app can't open a login page, " @if user.is_some() { a href="/settings/keys" { "make a key in Settings" } } @else { "sign up and make a key in Settings" } " and send it as " code { "Authorization: Bearer" } "." } }
             section { h2 { "What it can't do" } p { "It can't publish, delete, or replace the file of a public version. To change a public project it leaves you a suggestion, and you accept or discard it." } }
         }
         h2 { "Things to ask it" }
@@ -47,7 +47,8 @@ pub fn privacy() -> Markup {
     doc("protection", "What we keep about you", "Not much. We don't ask for your email or real name.", html! {
         h2 { "Your account" } p { "Your username, a scrambled version of your password, what you publish, follow and put in lists, and any reports you send. For each device you're logged in on we keep its browser and system name, so you can recognise it in Settings." }
         h2 { "Counting downloads" } p { "To count each person once a day, we store a scrambled code made from the IP address. The codes change daily and are deleted within two days. Projects keep a plain count for each day." }
-        h2 { "Cookies" } p { "One keeps you logged in, one remembers light or dark mode, one remembers cards or list view. There are no ads and no trackers." }
+        h2 { "Cookies" } p { "One keeps you logged in, one remembers light or dark mode, one remembers cards or list view. There are no ads." }
+        h2 { "Counting visits" } p { "We count visits to public pages with " a href="https://umami.is" { "Umami" } ", on our own server. It uses no cookies and doesn't follow you to other sites. It gets the page's address without what you searched for, the site you came from, your browser, system, screen size and language, and the country your IP address is in. Logging in, settings, notifications, your lists and the pages where you edit projects aren't counted." }
         h2 { "Where it runs" } p { "Fetch runs on Cloudflare, which handles every request and keeps short-lived technical logs. The login and sign-up pages use Cloudflare Turnstile to keep bots out, which looks at your browser and IP address. Images in project descriptions can load from other sites, and those sites then see your IP address." }
         h2 { "Deleting things" } p { "You can delete a project from its edit page and your account from Settings. Files go with it." }
     })
@@ -94,7 +95,7 @@ pub fn api(base: &str, signed_in: bool) -> Markup {
         (copy(&format!("{base}/api/v1")))
         div.try data-try { label for="try" { "Try it" } div.inline { code { "GET /api/v1" } input id="try" value="/search?q=crates&limit=2" spellcheck="false" autocapitalize="none"; button.btn.primary type="button" { "Send" } } pre.code tabindex="0" aria-live="polite" hidden {} }
         div.doc-two {
-            section { h2 { "Keys" } p { @if signed_in { a href="/settings#keys" { "Make a key in Settings" } } @else { "Sign up and make a key in Settings" } ", and pick what it may do. Send it with every request:" } pre.code tabindex="0" { "Authorization: Bearer fetch_..." } }
+            section { h2 { "Keys" } p { @if signed_in { a href="/settings/keys" { "Make a key in Settings" } } @else { "Sign up and make a key in Settings" } ", and pick what it may do. Send it with every request:" } pre.code tabindex="0" { "Authorization: Bearer fetch_..." } }
             section { h2 { "Limits" } p { "120 requests a minute for each address without a key, 600 a minute for each key. Over that you get a 429, and " code { "Retry-After" } " says how long to wait. Please send a " code { "User-Agent" } " that says who you are." } }
         }
         section id="release" { h2 { "Release from a script" }
