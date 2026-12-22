@@ -7,9 +7,11 @@ A home for free Minecraft plugins, resource packs and datapacks. AI-made work is
 **[fetch.rexsystems.me](https://fetch.rexsystems.me)**
 
 - Search by type, category, Minecraft version, server software and how much AI was used
-- Project pages with versions, changelogs, a gallery and follows
+- Project pages with versions, changelogs, a gallery, what a plugin needs, and a download picker for your Minecraft version and server
+- Lists for each of your servers, follows, and notifications when something has a new version
+- Downloads per day for your own projects
 - A built-in **MCP server**, so your AI can write the page, make versions and send the files
-- Import from Modrinth, for projects on your own account
+- Import from GitHub releases, or from Modrinth for projects on your own account
 - Automatic file checks, and a moderation queue for new accounts and anything risky
 - A public JSON API
 
@@ -50,8 +52,9 @@ npx wrangler d1 execute DB --remote --command "UPDATE users SET role = 'admin' W
 | `src/app.tsx` | Every page and route |
 | `src/routes/mcp.ts` | The MCP tools |
 | `src/lib/projects.ts` | Projects, versions, files, publishing and review |
-| `src/lib/remote.ts` | Files from GitHub, and the Modrinth import |
-| `src/views/` | HTML |
+| `src/lib/github.ts`, `src/lib/remote.ts` | The GitHub and Modrinth imports |
+| `src/lib/social.ts` | Lists, notifications and download counts |
+| `src/views/` | HTML. The reasons behind the look are in [DESIGN.md](DESIGN.md) |
 | `migrations/` | Database |
 
 ## License

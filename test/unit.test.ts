@@ -1,6 +1,7 @@
 import { zipSync, strToU8 } from "fflate";
 import { describe, expect, it } from "vitest";
 import { renderMarkdown } from "../src/lib/markdown";
+import { cleanReadme, parseRepo, summaryFrom } from "../src/lib/github";
 import { scanBytes } from "../src/lib/scan";
 import { compactVersions, slugify } from "../src/lib/util";
 import { buildZip } from "../src/routes/mcp";
@@ -55,4 +56,25 @@ describe("helpers", () => {
   it("shortens version lists", () => expect(compactVersions(["1.21.2", "1.21", "1.21.1", "1.19"], ["1.21.2", "1.21.1", "1.21", "1.20", "1.19"])).toEqual(["1.21–1.21.2", "1.19"]));
   it("makes addresses", () => { expect(slugify("RexHomes: Țară & Co")).toBe("rex-homes-tara-co"); });
   it("refuses paths that leave the pack", () => { for (const path of ["../a", "a/../b", "a//b", "a/", ""]) expect(() => buildZip([{ path, text: "" }]), path).toThrow(); });
+});
+
+describe("GitHub import", () => {
+  const md = '<p align="center">\n  <img src=".github/icon.png" alt="X logo" width="128">\n</p>\n\n# X\n\nHomes for Paper. Set one, go back.\n\n<p>\n  <img src="https://img.shields.io/badge/a-b" alt="a">\n</p>\n\n![shot](docs/a.png) [guide](docs/g.md) [site](https://x.y)\n';
+  it("keeps only what the page needs", () => {
+    const out = cleanReadme(md, "o/r");
+    expect(out.startsWith("Homes for Paper.")).toBe(true);
+    expect(out).not.toMatch(/shields|icon\.png|# X/);
+    expect(out).toContain("https://raw.githubusercontent.com/o/r/HEAD/docs/a.png");
+    expect(out).toContain("(https://github.com/o/r/blob/HEAD/docs/g.md)");
+    expect(out).toContain("(https://x.y)");
+    expect(summaryFrom(out)).toBe("Homes for Paper. Set one, go back.");
+  });
+  it("reads addresses", () => {
+    for (const a of ["https://github.com/o/r", "github.com/o/r.git", "o/r", "https://github.com/o/r/"]) expect(parseRepo(a)).toBe("o/r");
+    for (const a of ["https://evil.com/o/r", "o", "o/r/../x", "http://127.0.0.1/a/b"]) expect(() => parseRepo(a), a).toThrow();
+  });
+  it("finds what a plugin needs", async () => {
+    const r = await scanBytes("plugin", zip({ "plugin.yml": "name: A\napi-version: '1.21'\ndepend: [Vault]\nsoftdepend:\n  - PlaceholderAPI\n  - LuckPerms\n" }));
+    expect(r.detected).toMatchObject({ api: "1.21", depends: [{ name: "Vault", required: true }, { name: "PlaceholderAPI", required: false }, { name: "LuckPerms", required: false }] });
+  });
 });

@@ -42,8 +42,16 @@ async function buffer(body: ReadableStream<Uint8Array>, max: number) {
 
 const GITHUB = ["github.com", "raw.githubusercontent.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"];
 
-export async function fetchGithubFile(url: string, type: ProjectType) {
-  const f = await fetchFrom(url, GITHUB, MAX_FILE[type]);
+/** Null when GitHub has no such page. */
+export async function fetchGithubText(url: string): Promise<string | null> {
+  const res = await fetch(url, { headers: { "User-Agent": UA } });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+  return (await res.text()).slice(0, 400_000);
+}
+
+export async function fetchGithubFile(url: string, type: ProjectType, max = MAX_FILE[type]) {
+  const f = await fetchFrom(url, GITHUB, max);
   return { ...f, name: decodeURIComponent(new URL(url).pathname.split("/").pop() ?? "") };
 }
 

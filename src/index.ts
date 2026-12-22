@@ -2,6 +2,7 @@ import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { app } from "./app";
 import type { Env } from "./env";
 import { userFromToken } from "./lib/auth";
+import { runImports } from "./lib/github";
 import { nightly } from "./lib/projects";
 import { mcpHandler } from "./routes/mcp";
 
@@ -27,5 +28,5 @@ const getProvider = (env: Env) => (provider ??= new OAuthProvider<Env>({
 
 export default {
   fetch: (req, env, ctx) => getProvider(env).fetch(req, env, ctx),
-  scheduled: (_e, env, ctx) => ctx.waitUntil(nightly(env)),
+  scheduled: (e, env, ctx) => ctx.waitUntil(e.cron === "17 3 * * *" ? nightly(env) : runImports(env, 3)),
 } satisfies ExportedHandler<Env>;

@@ -3,10 +3,11 @@ import { listZip, memorySource, readEntry, type ByteSource, type ZipEntry } from
 import { UserError } from "./util";
 
 export interface Finding { level: "block" | "review" | "info"; text: string; where?: string }
+export interface Dependency { name: string; required: boolean }
 export interface ScanResult {
   verdict: "clean" | "review" | "blocked";
   findings: Finding[];
-  detected: { name?: string; version?: string; loaders?: string[] };
+  detected: { name?: string; version?: string; loaders?: string[]; description?: string; api?: string; depends?: Dependency[] };
 }
 
 /**
@@ -62,6 +63,14 @@ const text = (b: Uint8Array) => new TextDecoder().decode(b);
 const yamlValue = (yml: string, key: string) =>
   yml.match(new RegExp(`^${key}\\s*:\\s*(?:"([^"\\n]*)"|'([^'\\n]*)'|([^#\\n]*))`, "m"))?.slice(1).find((x) => x !== undefined)?.trim();
 
+/** Reads "depend: [A, B]" and the dashed form. */
+function yamlList(yml: string, key: string): string[] {
+  const inline = yml.match(new RegExp(`^${key}\\s*:\\s*\\[([^\\]]*)\\]`, "m"))?.[1];
+  const block = yml.match(new RegExp(`^${key}\\s*:\\s*\\n((?:\\s*-\\s*.+\\n?)+)`, "m"))?.[1];
+  const parts = inline !== undefined ? inline.split(",") : (block ?? "").split("\n").map((l) => l.replace(/^\s*-\s*/, ""));
+  return parts.map((x) => x.replace(/#.*/, "").trim().replace(/^["']|["']$/g, "")).filter((x) => /^[\w .-]{1,40}$/.test(x)).slice(0, 20);
+}
+
 async function scanPlugin(src: ByteSource, entries: ZipEntry[], add: Add): Promise<ScanResult["detected"]> {
   const find = (n: string) => entries.find((e) => e.name === n);
   const detected: ScanResult["detected"] = {};
@@ -73,6 +82,10 @@ async function scanPlugin(src: ByteSource, entries: ZipEntry[], add: Add): Promi
     detected.name ??= yamlValue(yml, "name");
     const v = yamlValue(yml, "version");
     if (v && !v.includes("$")) detected.version ??= v;
+    detected.description ??= yamlValue(yml, "description");
+    const api = yamlValue(yml, "api-version");
+    if (api && /^\d+\.\d+(\.\d+)?$/.test(api)) detected.api ??= api;
+    detected.depends ??= [...yamlList(yml, "depend").map((name) => ({ name, required: true })), ...yamlList(yml, "softdepend").map((name) => ({ name, required: false }))];
     if (/^folia-supported\s*:\s*true/m.test(yml)) loaders.add("folia");
   }
   if (velocity) {

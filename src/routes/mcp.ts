@@ -49,7 +49,7 @@ function buildServer(env: Env, user: User): McpServer {
   const pageUrl = (p: Project) => `${env.BASE_URL}/${p.type}/${p.slug}`;
   const editUrl = (p: Project) => `${env.BASE_URL}/manage/${p.id}`;
   const brief = (p: Project) => ({
-    id: p.id, slug: p.slug, type: p.type, title: p.title, summary: p.summary, author: p.owner, ai: AI_LABEL[p.ai], license: p.license,
+    id: p.id, slug: p.slug, type: p.type, title: p.title, summary: p.summary, author: p.owner, ai: p.ai_stated ? AI_LABEL[p.ai] : "Not stated", license: p.license,
     downloads: p.downloads, status: p.status === "published" ? undefined : p.status, url: p.status === "published" ? pageUrl(p) : undefined,
   });
   const versionInfo = (v: Version) => ({

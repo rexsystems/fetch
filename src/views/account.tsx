@@ -5,12 +5,14 @@ import { AI_LABEL, CATEGORIES, CHANNELS, LICENSES, LOADERS, LOADER_LABEL, MAX_FI
 import type { Links, Project, ProjectPatch, Version } from "../lib/projects";
 import type { Finding } from "../lib/scan";
 import { formatSize, parseJson, timeAgo } from "../lib/util";
+import { Channel } from "./pages";
+import { DayChart } from "./studio";
 import { AiTag, Avatar, Copy, Field, Icon, Notice, ProjectIcon, StatusTag, media, projectUrl, type Tags } from "./ui";
 
 export const AuthPage: FC<{ mode: "login" | "signup" | "recover"; next?: string; username?: string }> = ({ mode, next, username }) => {
   const q = next ? `?next=${encodeURIComponent(next)}` : "";
   return (
-    <div class="wrap slim">
+    <div class="wrap auth"><div class="auth-form">
       <h1>{{ login: "Log in", signup: "Sign up", recover: "Set a new password" }[mode]}</h1>
       {mode === "recover" && <p>Use the recovery code you got when you signed up. You'll get a new code after this.</p>}
       <form method="post" action={`/${mode}${q}`} class="stack">
@@ -21,6 +23,10 @@ export const AuthPage: FC<{ mode: "login" | "signup" | "recover"; next?: string;
         <button class="btn primary" type="submit">{{ login: "Log in", signup: "Sign up", recover: "Save password" }[mode]}</button>
       </form>
       <p>{mode === "login" ? <><a href={`/signup${q}`}>Sign up</a> or <a href="/recover">use a recovery code</a></> : <a href={`/login${q}`}>Log in instead</a>}</p>
+    </div>
+      <aside class="auth-side"><h2>With an account you can</h2><ul>
+        <li><Icon name="up" />Publish plugins, resource packs and datapacks</li><li><Icon name="link" />Let your AI set up the drafts</li><li><Icon name="bell" />Hear when something you follow is updated</li><li><Icon name="save" />Keep a list for each of your servers</li>
+      </ul></aside>
     </div>
   );
 };
@@ -45,40 +51,15 @@ export const Authorize: FC<{ clientName: string; host: string; handle: string; u
   </div>
 );
 
-const AiFields: FC<{ ai?: string; note?: string }> = ({ ai, note }) => (
+export const AiFields: FC<{ ai?: string; note?: string }> = ({ ai, note }) => (
   <>
     <fieldset class="field"><legend>Was AI used to make it?</legend>
       <p class="hint">Any answer is fine here. It just has to be true.</p>
       {([["none", "No", "A person made all of it."], ["assisted", "AI helped", "A person made it, with AI for some code, art or text."], ["generated", "Made with AI", "AI wrote most of the code or made most of the art."]] as const)
-        .map(([v, l, d]) => <label class="check option"><input type="radio" name="ai" value={v} required checked={ai === v} /><span><strong>{l}</strong><br />{d}</span></label>)}
+        .map(([v, l, d]) => <label class="check option"><input type="radio" name="ai" value={v} required checked={ai === v} /><span><strong>{l}</strong>{d}</span></label>)}
     </fieldset>
     <Field label="What did AI do? (optional)" for="ai_note"><input id="ai_note" name="ai_note" maxlength={300} value={note ?? ""} placeholder="Wrote the config parser and drew the icon" /></Field>
   </>
-);
-
-export const NewProject: FC<{ type?: string }> = ({ type }) => (
-  <div class="wrap slim">
-    <h1>New project</h1>
-    <p>This makes a private draft. You add the description and files next. <a href="/settings#modrinth">Bring projects over from Modrinth</a> or <a href="/connect">let your AI do it</a>.</p>
-    <form method="post" action="/new" class="stack">
-      <fieldset class="field"><legend>What is it?</legend>{TYPES.map((t) => <label class="check option"><input type="radio" name="type" value={t} required checked={type === t} /><span><strong>{TYPE_LABEL[t].one}</strong></span></label>)}</fieldset>
-      <Field label="Title" for="title"><input id="title" name="title" required minlength={3} maxlength={64} /></Field>
-      <Field label="Summary" for="summary" hint="One sentence. People see this in search."><input id="summary" name="summary" required minlength={10} maxlength={200} /></Field>
-      <AiFields />
-      <button class="btn primary" type="submit">Create draft</button>
-    </form>
-  </div>
-);
-
-export const Dashboard: FC<{ projects: Project[] }> = ({ projects }) => (
-  <div class="wrap narrow">
-    <div class="head-row"><h1>Your projects</h1><a class="btn primary" href="/new"><Icon name="plus" /> New project</a></div>
-    {projects.length ? <ul class="rows">{projects.map((p) => (
-      <li class="row"><ProjectIcon p={p} /><div class="row-main"><h3><a href={`/manage/${p.id}`}>{p.title}</a></h3><p>{p.summary}</p>
-        <div class="tags"><StatusTag status={p.status} /><span class="tag">{TYPE_LABEL[p.type].one}</span><AiTag ai={p.ai} />{p.pending && <span class="tag tag-review">Your AI suggests changes</span>}{p.created_via === "mcp" && p.status === "draft" && <span class="tag">Drafted by your AI</span>}</div></div>
-        <p class="muted">{timeAgo(p.updated_at)}</p></li>
-    ))}</ul> : <div class="empty"><h2>No projects yet</h2><p>Make one here, bring yours over from Modrinth, or have your AI set it up.</p><div class="buttons"><a class="btn primary" href="/new">New project</a><a class="btn" href="/settings#modrinth">Import from Modrinth</a><a class="btn" href="/connect">Connect AI</a></div></div>}
-  </div>
 );
 
 export const Findings: FC<{ v: Version }> = ({ v }) => {
@@ -100,51 +81,55 @@ const patchValue = (p: Project, tags: Tags, k: string): string => {
 };
 const newValue = (v: unknown): string => Array.isArray(v) ? v.join(", ") : v && typeof v === "object" ? Object.entries(v).filter(([, x]) => x).map(([a, b]) => `${a}: ${b}`).join("\n") : String(v ?? "");
 
-export const Manage: FC<{ p: Project; versions: Version[]; gallery: { id: string; r2_key: string; title: string }[]; tags: Tags; missing: string[]; user: User }> = ({ p, versions, gallery, tags, missing, user }) => {
+export const Manage: FC<{ p: Project; days: { day: number; downloads: number }[]; versions: Version[]; gallery: { id: string; r2_key: string; title: string }[]; tags: Tags; missing: string[]; user: User }> = ({ p, days, versions, gallery, tags, missing, user }) => {
   const links = parseJson<Links>(p.links, {});
   const at = `/manage/${p.id}`;
   const pending = parseJson<ProjectPatch | null>(p.pending, null);
   const open = p.status === "draft" || p.status === "rejected";
   return (
+    <>
+    <div class="project-band"><header class="wrap project-head"><ProjectIcon p={p} size="l" /><div><h1>{p.title}</h1><div class="tags"><StatusTag status={p.status} /><span class="tag">{TYPE_LABEL[p.type].one}</span><AiTag p={p} /></div></div><div class="project-actions"><a class="btn" href={projectUrl(p)}>{p.status === "published" ? "View page" : "Preview page"}</a></div></header></div>
     <div class="wrap manage">
-      <header class="project-head"><ProjectIcon p={p} size="l" /><div><h1>{p.title}</h1><div class="tags"><StatusTag status={p.status} /><span class="tag">{TYPE_LABEL[p.type].one}</span><AiTag ai={p.ai} /></div></div><div class="project-actions"><a class="btn" href={projectUrl(p)}>{p.status === "published" ? "View page" : "Preview page"}</a></div></header>
+      <nav class="side" aria-label="On this page">{open && <a href="#publish">Publish</a>}<a href="#versions">Versions</a><a href="#images">Images</a><a href="#page">Page</a><a href="#numbers">Downloads</a><a href="#remove">Remove</a></nav>
+      <div class="manage-main">
       {p.review_note && <Notice kind="bad"><strong>A moderator asked for changes.</strong> {p.review_note}</Notice>}
+      {!p.ai_stated && <Notice><strong>Say if AI was used.</strong> Visitors see "The author hasn't said yet" until you pick an answer <a href="#ai">below</a> and save the page.</Notice>}
       {pending && (
-        <section class="panel suggest"><h2>Your AI suggests changes</h2>
+        <section class="panel suggest-panel"><h2>Your AI suggests changes</h2>
           {Object.entries(pending).map(([k, v]) => <details open={k !== "body"}><summary>{PATCH_LABEL[k] ?? k}</summary><div class="diff"><div><h3>Now</h3><pre>{patchValue(p, tags, k) || "(empty)"}</pre></div><div><h3>Suggested</h3><pre>{newValue(v) || "(empty)"}</pre></div></div></details>)}
           <form method="post" action={`${at}/pending`} class="buttons"><input type="hidden" name="seen" value={p.pending ?? ""} /><button class="btn primary" name="do" value="apply" type="submit">Accept changes</button><button class="btn" name="do" value="discard" type="submit">Discard</button></form>
         </section>
       )}
       {open && (
-        <section class="panel"><h2>{missing.length ? "Before you publish" : "Ready to publish"}</h2>
+        <section class="panel" id="publish"><h2>{missing.length ? "Before you publish" : "Ready to publish"}</h2>
           {missing.length ? <ul class="todo">{missing.map((m) => <li>{m}</li>)}</ul> : <p>{user.trusted ? "It goes public as soon as you publish, if the file passed its checks." : "A moderator reads your first project before it goes public. After that, yours go live right away."}</p>}
           <form method="post" action={`${at}/publish`}><button class="btn primary" type="submit" disabled={missing.length > 0}>Publish</button></form>
         </section>
       )}
       {p.status === "review" && <Notice>This project is waiting for a moderator. You can still edit the page.</Notice>}
 
-      <section><div class="head-row"><h2>Versions</h2><a class="btn" href={`${at}/versions/new`}><Icon name="plus" /> New version</a></div>
+      <section id="versions"><div class="head-row"><h2>Versions</h2><a class="btn" href={`${at}/versions/new`}><Icon name="plus" /> New version</a></div>
         {versions.length ? <ul class="versions">{versions.map((v) => (
-          <li><span class={`channel channel-${v.channel}`}>{v.channel[0]!.toUpperCase()}</span><div><a class="strong" href={`${at}/versions/${v.id}`}>{v.number}</a> <StatusTag status={v.status} /><p>{v.file_name ?? "No file yet"}</p></div><p class="muted">{timeAgo(v.published_at ?? v.created_at)}</p>
+          <li><Channel v={v} /><div><a class="strong" href={`${at}/versions/${v.id}`}>{v.number}</a> <StatusTag status={v.status} /><p>{v.file_name ?? "No file yet"}</p></div><p class="muted">{timeAgo(v.published_at ?? v.created_at)}</p>
             {p.status === "published" && (v.status === "draft" || v.status === "rejected") && v.file_id && v.scan !== "blocked" && <form method="post" action={`${at}/versions/${v.id}/publish`}><button class="btn primary" type="submit">Publish</button></form>}</li>
         ))}</ul> : <p class="muted">Add a version to upload your file.</p>}
       </section>
 
-      <section><h2>Images</h2>
+      <section id="images"><h2>Images</h2>
         <div class="images">
           <div><h3>Icon</h3><div class="drop" data-upload={`${at}/icon`} data-accept="image/*"><ProjectIcon p={p} size="l" /><span>Choose an icon</span></div><p class="hint">Square, up to 4 MB.</p></div>
-          <div><h3>Gallery</h3><div class="thumbs">{gallery.map((g) => <figure><img src={media(g.r2_key)} alt={g.title} loading="lazy" /><form method="post" action={`${at}/gallery/${g.id}/delete`}><button class="btn small" type="submit">Delete</button></form></figure>)}
+          <div><h3>Gallery</h3><div class="thumbs">{gallery.map((g) => <figure><img src={media(g.r2_key)} alt={g.title || "Gallery image"} width={176} height={99} loading="lazy" /><form method="post" action={`${at}/gallery/${g.id}/delete`}><button class="btn small" type="submit">Delete</button></form></figure>)}
             <div class="drop" data-upload={`${at}/gallery`} data-accept="image/*"><Icon name="plus" size={24} /><span>Add an image</span></div></div></div>
         </div>
       </section>
 
-      <section><h2>Page</h2>
+      <section id="page"><h2>Page</h2>
         <form method="post" action={at} class="stack">
           <Field label="Title" for="title"><input id="title" name="title" required minlength={3} maxlength={64} value={p.title} /></Field>
-          <Field label="Summary" for="summary" hint="One sentence. People see this in search."><input id="summary" name="summary" required minlength={10} maxlength={200} value={p.summary} /></Field>
+          <Field label="Summary" for="summary" hint="One sentence. People see this in search."><input id="summary" name="summary" required minlength={10} maxlength={200} value={p.summary} data-count /></Field>
           <Field label="Description" for="body" hint="Markdown. Say what it does, how to install it, and list commands and permissions."><div class="editor" data-editor><textarea id="body" name="body" rows={18} maxlength={60000}>{p.body}</textarea></div></Field>
-          <fieldset class="field"><legend>Categories</legend><p class="hint">Up to 4.</p><div class="check-grid">{Object.entries(CATEGORIES[p.type]).map(([v, l]) => <label class="check"><input type="checkbox" name="categories" value={v} checked={tags.category.includes(v)} /><span>{l}</span></label>)}</div></fieldset>
-          <AiFields ai={p.ai} note={p.ai_note} />
+          <fieldset class="field"><legend>Categories</legend><p class="hint">Up to 4.</p><div class="check-grid">{Object.entries(CATEGORIES[p.type]).map(([v, l]) => <label class="check"><input type="checkbox" name="categories" value={v} checked={tags.category.includes(v)} /><Icon name={v} /><span>{l}</span></label>)}</div></fieldset>
+          <div id="ai" class="stack"><AiFields ai={p.ai_stated ? p.ai : undefined} note={p.ai_note} /></div>
           <Field label="License" for="license" hint="What others may do with your work."><select id="license" name="license">{Object.entries(LICENSES).map(([v, l]) => <option value={v} selected={p.license === v}>{l}</option>)}</select></Field>
           <div class="two">
             {([["source", "Source code"], ["issues", "Bug reports"], ["wiki", "Wiki"], ["discord", "Discord"]] as const).map(([k, l]) => <Field label={l} for={`link-${k}`}><input id={`link-${k}`} name={`link_${k}`} type="url" placeholder="https://" value={links[k] ?? ""} /></Field>)}
@@ -153,11 +138,15 @@ export const Manage: FC<{ p: Project; versions: Version[]; gallery: { id: string
         </form>
       </section>
 
-      <section class="danger"><h2>Remove</h2>
+      <section id="numbers"><h2>Downloads</h2><DayChart days={days} /></section>
+
+      <section class="danger" id="remove"><h2>Remove</h2>
         {(p.status === "published" || p.status === "review") && <form method="post" action={`${at}/withdraw`}><p>Make it a private draft again. People can't download it until you publish it again.</p><button class="btn" type="submit">Make private</button></form>}
         <form method="post" action={`${at}/delete`}><p>Delete the project, its files and its download count. This can't be undone. Type <code>{p.slug}</code> to confirm.</p><div class="inline"><input name="confirm" aria-label="Project address" autocomplete="off" required /><button class="btn bad" type="submit">Delete project</button></div></form>
       </section>
+      </div>
     </div>
+    </>
   );
 };
 
@@ -168,7 +157,7 @@ export const VersionForm: FC<{ p: Project; v?: Version; known: string[] }> = ({ 
   const ext = p.type === "plugin" ? ".jar" : ".zip";
   return (
     <div class="wrap slim">
-      <p><a href={`/manage/${p.id}`}>{p.title}</a></p>
+      <p><a class="back" href={`/manage/${p.id}`}><Icon name="left" size={10} />{p.title}</a></p>
       <h1>{v ? `Version ${v.number}` : "New version"} {v && <StatusTag status={v.status} />}</h1>
       <form method="post" action={v ? `${at}/${v.id}` : `${at}/new`} class="stack" data-version-form={v ? undefined : at}>
         {!v && <Field label="File" for="file" hint={`A ${ext} file up to ${formatSize(MAX_FILE[p.type])}.`}><input id="file" type="file" accept={ext} data-file /></Field>}
@@ -226,7 +215,7 @@ export interface ReportRow { id: string; reason: string; body: string; created_a
 export const Moderation: FC<{ queue: (Project & { waiting: number })[]; reports: ReportRow[] }> = ({ queue, reports }) => (
   <div class="wrap narrow">
     <h1>Moderation</h1>
-    <section><h2>Waiting for review</h2>{queue.length ? <ul class="rows">{queue.map((p) => <li class="row"><ProjectIcon p={p} /><div class="row-main"><h3><a href={`/moderation/${p.id}`}>{p.title}</a> <span class="by">by {p.owner}</span></h3><p>{p.summary}</p><div class="tags"><span class="tag">{TYPE_LABEL[p.type].one}</span><AiTag ai={p.ai} />{p.status === "published" && <span class="tag">New version of a public project</span>}</div></div><p class="muted">{timeAgo(p.updated_at)}</p></li>)}</ul> : <p class="muted">Nothing is waiting.</p>}</section>
+    <section><h2>Waiting for review</h2>{queue.length ? <ul class="rows">{queue.map((p) => <li class="row"><ProjectIcon p={p} /><div class="row-main"><h3><a href={`/moderation/${p.id}`}>{p.title}</a> <span class="by">by {p.owner}</span></h3><p>{p.summary}</p><div class="tags"><span class="tag">{TYPE_LABEL[p.type].one}</span><AiTag p={p} />{p.status === "published" && <span class="tag">New version of a public project</span>}</div></div><p class="muted">{timeAgo(p.updated_at)}</p></li>)}</ul> : <p class="muted">Nothing is waiting.</p>}</section>
     <section><h2>Reports</h2>{reports.length ? <ul class="plain">{reports.map((r) => <li><div><a class="strong" href={`/moderation/${r.project_id}`}>{r.title}</a><p>{{ malware: "Harmful", stolen: "Someone else's work", ai: "AI not labelled" }[r.reason] ?? "Other"}, from {r.reporter} {timeAgo(r.created_at)}</p><p>{r.body}</p></div><form method="post" action={`/moderation/reports/${r.id}`}><button class="btn" type="submit">Mark as handled</button></form></li>)}</ul> : <p class="muted">No open reports.</p>}</section>
   </div>
 );
@@ -235,9 +224,9 @@ export const ReviewPage: FC<{ p: Project; versions: Version[]; html: string }> =
   const waiting = versions.filter((v) => v.status === "review");
   return (
     <div class="wrap narrow">
-      <p><a href="/moderation">Moderation</a></p>
-      <header class="project-head"><ProjectIcon p={p} size="l" /><div><h1>{p.title}</h1><p>{p.summary}</p><div class="tags"><StatusTag status={p.status} /><span class="tag">{TYPE_LABEL[p.type].one}</span><span class="tag">{AI_LABEL[p.ai]}</span><span class="tag">{LICENSES[p.license]}</span></div></div></header>
-      <p>By <a href={`/user/${p.owner}`}>{p.owner}</a>, {p.created_via === "mcp" ? "drafted by AI" : p.created_via === "import" ? "imported from Modrinth" : "made on the site"}. {p.ai_note}</p>
+      <p><a class="back" href="/moderation"><Icon name="left" size={10} />Moderation</a></p>
+      <header class="project-head"><ProjectIcon p={p} size="l" /><div><h1>{p.title}</h1><p>{p.summary}</p><div class="tags"><StatusTag status={p.status} /><span class="tag">{TYPE_LABEL[p.type].one}</span><span class="tag">{p.ai_stated ? AI_LABEL[p.ai] : "AI use not stated"}</span><span class="tag">{LICENSES[p.license]}</span></div></div></header>
+      <p>By <a href={`/user/${p.owner}`}>{p.owner}</a>, {p.created_via === "mcp" ? "drafted by AI" : p.created_via === "import" ? "imported" : "made on the site"}. {p.ai_note}</p>
       <section><h2>{waiting.length ? "Files waiting" : "Files"}</h2>{(waiting.length ? waiting : versions).map((v) => <div class="panel"><h3>{v.number} <StatusTag status={v.status} /></h3>{v.file_id && <p><a href={`/dl/${v.id}/${encodeURIComponent(v.file_name!)}`}>{v.file_name}</a> ({formatSize(v.file_size ?? 0)})</p>}<Findings v={v} /></div>)}</section>
       <section><h2>Page</h2><div class="prose panel">{raw(html)}</div></section>
       <section class="panel"><h2>Decide</h2>

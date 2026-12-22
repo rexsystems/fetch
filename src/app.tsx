@@ -1,4 +1,5 @@
 import { Hono, type Context } from "hono";
+import { getCookie } from "hono/cookie";
 import { cors } from "hono/cors";
 import type { AppEnv, Env, User } from "./env";
 import {
@@ -7,25 +8,29 @@ import {
 import { AI_LABEL, MAX_IMAGE, TYPES, type ProjectType } from "./lib/catalog";
 import { renderMarkdown } from "./lib/markdown";
 import * as P from "./lib/projects";
+import { importsOf, queueImport, runImports } from "./lib/github";
 import { importModrinth, linkModrinth, listModrinth, modrinthCode } from "./lib/remote";
+import * as S from "./lib/social";
 import { UserError, parseJson, randomId } from "./lib/util";
 import * as A from "./views/account";
 import * as Pg from "./views/pages";
+import * as St from "./views/studio";
 import { Layout, media, projectUrl } from "./views/ui";
 
 type C = Context<AppEnv>;
-type LayoutExtra = { description?: string; path?: string; image?: string; noindex?: boolean; error?: string; current?: string; status?: number };
+type LayoutExtra = { description?: string; path?: string; image?: string; noindex?: boolean; error?: string; current?: string; status?: number; home?: boolean };
 
 const NOTICES: Record<string, string> = {
   saved: "Saved.", created: "Draft created. Add a version and a description next.", published: "Published. It's public now.", review: "Sent for review. A moderator will look at it.",
   withdrawn: "It's private again.", deleted: "Deleted.", reported: "Thanks. A moderator will read your report.", imported: "Imported as a draft.", linked: "Your Modrinth account is linked.",
-  done: "Done.", discarded: "Suggestions discarded.", revoked: "Disconnected.", password: "Password changed.",
+  done: "Done.", discarded: "Suggestions discarded.", revoked: "Disconnected.", password: "Password changed.", listed: "Your lists are saved.", queued: "On it. This takes a few seconds.",
 };
 
-const page = (c: C, title: string, body: unknown, x: LayoutExtra = {}) => {
-  const key = c.req.query("m");
+const page = async (c: C, title: string, body: unknown, x: LayoutExtra = {}) => {
+  const key = c.req.query("m"), user = c.get("user");
+  const unseen = user ? await S.unseenCount(c.env, user.id) : 0;
   return c.html(
-    <Layout title={title} user={c.get("user")} theme={c.get("theme")} base={c.env.BASE_URL} notice={key ? NOTICES[key] : undefined} {...x}>{body as never}</Layout>,
+    <Layout title={title} user={user} unseen={unseen} theme={c.get("theme")} base={c.env.BASE_URL} notice={key ? NOTICES[key] : undefined} {...x}>{body as never}</Layout>,
     (x.status ?? 200) as 200,
   );
 };
@@ -97,11 +102,11 @@ const api = new Hono<AppEnv>();
 api.use("*", cors({ origin: "*", allowMethods: ["GET"] }));
 const apiProject = (env: Env, p: P.Project, tags: { category: string[]; loader: string[]; game: string[] }, full = false) => ({
   id: p.id, slug: p.slug, type: p.type, title: p.title, summary: p.summary, ...(full ? { description: p.body, links: parseJson(p.links, {}), ai_note: p.ai_note } : {}),
-  author: p.owner, ai: p.ai, license: p.license, categories: tags.category, loaders: tags.loader, game_versions: tags.game, downloads: p.downloads, follows: p.follows,
+  author: p.owner, ai: p.ai_stated ? p.ai : null, license: p.license, categories: tags.category, loaders: tags.loader, game_versions: tags.game, downloads: p.downloads, follows: p.follows,
   icon: p.icon_key ? env.BASE_URL + media(p.icon_key) : null, published_at: p.published_at && new Date(p.published_at).toISOString(), updated_at: new Date(p.updated_at).toISOString(), url: env.BASE_URL + projectUrl(p),
 });
 const apiVersion = (env: Env, v: P.Version) => ({
-  id: v.id, project_id: v.project_id, number: v.number, channel: v.channel, changelog: v.changelog, loaders: parseJson(v.loaders, []), game_versions: parseJson(v.game_versions, []), downloads: v.downloads,
+  id: v.id, project_id: v.project_id, number: v.number, channel: v.channel, changelog: v.changelog, loaders: parseJson(v.loaders, []), game_versions: parseJson(v.game_versions, []), depends: parseJson(v.depends, []), downloads: v.downloads,
   published_at: v.published_at && new Date(v.published_at).toISOString(), file: v.file_id && { name: v.file_name, size: v.file_size, sha512: v.sha512, url: env.BASE_URL + Pg.dlUrl(v) },
 });
 api.get("/search", async (c) => {
@@ -148,16 +153,19 @@ const readSearch = (c: C, type?: string): P.SearchParams => ({
 });
 
 app.get("/", async (c) => {
-  const [a, b, known] = await Promise.all([P.search(c.env, { sort: "downloads", limit: 6 }), P.search(c.env, { sort: "updated", limit: 6 }), P.gameVersions(c.env)]);
-  const tags = await P.getTags(c.env, [...new Set([...a.hits, ...b.hits].map((p) => p.id))]);
-  return page(c, "Fetch", <Pg.Home popular={a.hits} fresh={b.hits} tags={tags} known={known} base={c.env.BASE_URL} user={c.get("user")} />, { path: "/" });
+  const [a, b, known, counts] = await Promise.all([P.search(c.env, { sort: "downloads", limit: 7 }), P.search(c.env, { sort: "updated", limit: 7 }), P.gameVersions(c.env), S.siteCounts(c.env)]);
+  const lead = a.hits[0] ?? null;
+  const fresh = b.hits.filter((p) => p.id !== lead?.id).slice(0, 6), popular = a.hits.slice(1, 6);
+  const [tags, versions] = await Promise.all([P.getTags(c.env, [...new Set([...a.hits, ...b.hits].map((p) => p.id))]), lead ? P.getVersions(c.env, lead, null) : []]);
+  const leadVersion = versions.find((v) => v.channel === "release" && v.file_id) ?? versions.find((v) => v.file_id) ?? null;
+  return page(c, "Fetch", <Pg.Home lead={lead} leadVersion={leadVersion} popular={popular} fresh={fresh} tags={tags} known={known} base={c.env.BASE_URL} user={c.get("user")} categories={counts.categories.slice(0, 18)} />, { path: "/", home: true });
 });
 
 const discover = (type: ProjectType | null, title: string) => async (c: C) => {
   const s = readSearch(c, type ?? undefined);
   const [r, known] = await Promise.all([P.search(c.env, s), P.gameVersions(c.env)]);
   const tags = await P.getTags(c.env, r.hits.map((p) => p.id));
-  return page(c, title, <Pg.Discover type={type} s={s} {...r} tags={tags} known={known} />, { current: type ?? undefined, noindex: !!new URL(c.req.url).search });
+  return page(c, title, <Pg.Discover type={type} s={s} {...r} tags={tags} known={known} cards={getCookie(c, "view") === "cards"} />, { current: type ?? undefined, noindex: !!new URL(c.req.url).search });
 };
 app.get("/plugins", discover("plugin", "Plugins"));
 app.get("/resource-packs", discover("resourcepack", "Resource packs"));
@@ -165,7 +173,7 @@ app.get("/datapacks", discover("datapack", "Datapacks"));
 app.get("/search", discover(null, "Search"));
 
 for (const type of TYPES) {
-  const show = (tab: "about" | "versions" | "gallery" | "version") => async (c: C) => {
+  const show = (tab: "about" | "versions" | "changes" | "gallery" | "version") => async (c: C) => {
     const user = c.get("user");
     const p = await P.getProject(c.env, c.req.param("slug")!, user);
     if (p.type !== type || p.slug !== c.req.param("slug")) return c.redirect(projectUrl(p), 301);
@@ -175,11 +183,17 @@ for (const type of TYPES) {
     ]);
     const version = tab === "version" ? versions.find((v) => v.id === c.req.param("vid")) : undefined;
     if (tab === "version" && !version) throw new UserError("There's no version here.", 404);
-    return page(c, version ? `${p.title} ${version.number}` : p.title, <Pg.ProjectPage p={p} versions={versions} gallery={gallery} tags={tags.get(p.id)!} known={known} user={user} following={!!f} tab={tab} version={version} />,
+    if (tab === "gallery" && !gallery.length) return c.redirect(projectUrl(p), 302);
+    const [lists, holding, others] = await Promise.all([
+      user ? S.collectionsOf(c.env, user.id, true) : [], user ? S.listsHolding(c.env, user.id, p.id) : new Set<string>(),
+      tab === "about" ? c.env.DB.prepare("SELECT p.*, u.username AS owner FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.owner_id = ? AND p.id != ? AND p.status = 'published' ORDER BY p.downloads DESC, p.updated_at DESC LIMIT 4").bind(p.owner_id, p.id).all<P.Project>() : null,
+    ]);
+    return page(c, version ? `${p.title} ${version.number}` : p.title, <Pg.ProjectPage p={p} versions={versions} gallery={gallery} tags={tags.get(p.id)!} known={known} user={user} following={!!f} tab={tab} version={version} lists={lists.map((x) => ({ c: x, on: holding.has(x.id) }))} more={others?.results ?? []} />,
       { description: p.summary, path: projectUrl(p), image: p.icon_key ? media(p.icon_key) : undefined, noindex: p.status !== "published", current: type });
   };
   app.get(`/${type}/:slug`, show("about"));
   app.get(`/${type}/:slug/versions`, show("versions"));
+  app.get(`/${type}/:slug/changes`, show("changes"));
   app.get(`/${type}/:slug/gallery`, show("gallery"));
   app.get(`/${type}/:slug/version/:vid`, show("version"));
   app.post(`/${type}/:slug/follow`, async (c) => {
@@ -187,6 +201,7 @@ for (const type of TYPES) {
     await limitWrite(c.env, user.id);
     const p = await P.getProject(c.env, c.req.param("slug"), user);
     await P.setFollow(c.env, user, p, f.get("on") === "1");
+    if (c.req.header("Accept")?.includes("application/json")) return c.json({ following: f.get("on") === "1" });
     return c.redirect(projectUrl(p), 303);
   });
   app.post(`/${type}/:slug/report`, async (c) => {
@@ -206,8 +221,9 @@ for (const type of TYPES) {
 app.get("/user/:name", async (c) => {
   const who = await c.env.DB.prepare(`SELECT ${USER_COLS} FROM users WHERE username = ? AND banned = 0`).bind(c.req.param("name")).first<User>();
   if (!who) throw new UserError("There's nobody here with that name.", 404);
-  const [projects, known] = await Promise.all([P.projectsOf(c.env, who.id, false), P.gameVersions(c.env)]);
-  return page(c, who.username, <Pg.UserPage who={who} projects={projects} tags={await P.getTags(c.env, projects.slice(0, 90).map((p) => p.id))} known={known} self={c.get("user")?.id === who.id} />, { path: `/user/${who.username}` });
+  const self = c.get("user")?.id === who.id;
+  const [projects, known, lists] = await Promise.all([P.projectsOf(c.env, who.id, false), P.gameVersions(c.env), S.collectionsOf(c.env, who.id, self)]);
+  return page(c, who.username, <Pg.UserPage who={who} projects={projects} tags={await P.getTags(c.env, projects.slice(0, 90).map((p) => p.id))} known={known} self={self} lists={lists} />, { path: `/user/${who.username}` });
 });
 app.get("/connect", (c) => page(c, "Connect your AI", <Pg.Connect base={c.env.BASE_URL} user={c.get("user")} />, { path: "/connect", current: "connect" }));
 app.get("/rules", (c) => page(c, "Rules", <Pg.Rules />, { path: "/rules" }));
@@ -283,9 +299,9 @@ const signedIn = async (c: C, next: () => Promise<void>) => {
   if (c.req.method !== "GET") await limitWrite(c.env, needUser(c).id);
   await next();
 };
-for (const path of ["/new", "/manage", "/manage/*", "/settings", "/settings/*", "/following"]) app.use(path, signedIn);
+for (const path of ["/new", "/import", "/lists", "/notifications", "/ai-answer", "/save/*", "/manage", "/manage/*", "/settings", "/settings/*", "/following"]) app.use(path, signedIn);
 
-app.get("/new", (c) => page(c, "New project", <A.NewProject type={c.req.query("type")} />));
+app.get("/new", (c) => page(c, "New project", <St.NewProject type={c.req.query("type")} />));
 app.post("/new", async (c) => {
   const f = await form(c);
   const p = await P.createProject(c.env, needUser(c), { type: f.get("type"), title: f.get("title"), summary: f.get("summary"), ai: f.get("ai"), ai_note: f.get("ai_note") }, "web");
@@ -294,9 +310,58 @@ app.post("/new", async (c) => {
 app.get("/following", async (c) => {
   const [r, known] = await Promise.all([
     c.env.DB.prepare("SELECT p.*, u.username AS owner FROM follows f JOIN projects p ON p.id = f.project_id JOIN users u ON u.id = p.owner_id WHERE f.user_id = ? AND p.status = 'published' ORDER BY p.updated_at DESC LIMIT 90").bind(needUser(c).id).all<P.Project>(), P.gameVersions(c.env)]);
-  return page(c, "Following", <Pg.List title="Following" projects={r.results} tags={await P.getTags(c.env, r.results.map((p) => p.id))} known={known} empty="You aren't following anything yet. Press Follow on a project to keep it here." />);
+  return page(c, "Following", <Pg.Following projects={r.results} tags={await P.getTags(c.env, r.results.map((p) => p.id))} known={known} />);
 });
-app.get("/manage", async (c) => page(c, "Your projects", <A.Dashboard projects={await P.projectsOf(c.env, needUser(c).id, true)} />));
+app.get("/manage", async (c) => {
+  const projects = await P.projectsOf(c.env, needUser(c).id, true);
+  return page(c, "Your projects", <St.Dashboard projects={projects} days={await S.downloadsByDay(c.env, projects.slice(0, 90).map((p) => p.id))} />);
+});
+
+app.post("/ai-answer", async (c) => {
+  const f = await form(c), ai = f.get("ai");
+  if (!(ai in AI_LABEL)) throw new UserError("Pick one of the answers.");
+  await c.env.DB.prepare("UPDATE projects SET ai = ?, ai_stated = 1 WHERE owner_id = ? AND ai_stated = 0").bind(ai, needUser(c).id).run();
+  return c.redirect("/manage?m=saved", 303);
+});
+
+app.get("/import", async (c) => page(c, "Import from GitHub", <St.Import jobs={await importsOf(c.env, needUser(c).id)} />));
+app.post("/import", async (c) => {
+  const f = await form(c), ai = f.get("ai"), type = f.get("type");
+  if (!(ai in AI_LABEL)) throw new UserError("Say if AI was used.");
+  if (!(TYPES as readonly string[]).includes(type)) throw new UserError("Say what it is.");
+  await queueImport(c.env, needUser(c), f.get("repo"), type as ProjectType, ai as "none");
+  c.executionCtx.waitUntil(runImports(c.env, 1));
+  return c.redirect("/import?m=queued", 303);
+});
+app.get("/notifications", async (c) => {
+  const user = needUser(c), items = await S.listNotifications(c.env, user.id);
+  c.executionCtx.waitUntil(c.env.DB.prepare("UPDATE notifications SET seen = 1 WHERE user_id = ? AND seen = 0 AND created_at <= ?").bind(user.id, items[0]?.created_at ?? 0).run());
+  return page(c, "Notifications", <St.Notifications items={items} />);
+});
+
+app.get("/lists", async (c) => page(c, "Your lists", <St.Lists lists={await S.collectionsOf(c.env, needUser(c).id, true)} />));
+app.post("/lists", async (c) => { const f = await form(c); return c.redirect(`/list/${await S.createCollection(c.env, needUser(c), f.get("name"), f.get("about"), f.get("public") === "1")}`, 303); });
+app.post("/save/:pid", async (c) => {
+  const user = needUser(c), f = await form(c), p = await P.getProject(c.env, c.req.param("pid"), user);
+  const [mine, holding] = await Promise.all([S.collectionsOf(c.env, user.id, true), S.listsHolding(c.env, user.id, p.id)]);
+  const want = new Set(f.all("list"));
+  for (const l of mine) if (want.has(l.id) !== holding.has(l.id)) await S.setInCollection(c.env, l, p, want.has(l.id));
+  if (f.get("name").trim()) await S.setInCollection(c.env, await S.getCollection(c.env, await S.createCollection(c.env, user, f.get("name")), user), p, true);
+  return c.redirect(`${projectUrl(p)}?m=listed`, 303);
+});
+app.get("/list/:id", async (c) => {
+  const user = c.get("user"), list = await S.getCollection(c.env, c.req.param("id"), user);
+  const [projects, known] = await Promise.all([S.collectionProjects(c.env, list.id), P.gameVersions(c.env)]);
+  return page(c, list.name, <Pg.ListPage c={list} projects={projects} tags={await P.getTags(c.env, projects.map((p) => p.id))} known={known} self={user?.id === list.owner_id} />, { path: `/list/${list.id}`, noindex: !list.public, description: list.about || undefined });
+});
+const ownList = async (c: C) => { const user = needUser(c); await limitWrite(c.env, user.id); return S.getOwnCollection(c.env, c.req.param("id")!, user); };
+app.post("/list/:id", async (c) => { const l = await ownList(c), f = await form(c); await S.updateCollection(c.env, l, f.get("name"), f.get("about"), f.get("public") === "1"); return c.redirect(`/list/${l.id}?m=saved`, 303); });
+app.post("/list/:id/delete", async (c) => { await S.deleteCollection(c.env, await ownList(c)); return c.redirect("/lists?m=deleted", 303); });
+app.post("/list/:id/remove", async (c) => {
+  const l = await ownList(c), f = await form(c);
+  await c.env.DB.prepare("DELETE FROM collection_items WHERE collection_id = ? AND project_id = ?").bind(l.id, f.get("project")).run();
+  return c.redirect(`/list/${l.id}`, 303);
+});
 
 const own = (c: C) => P.getOwnProject(c.env, c.req.param("id")!, needUser(c));
 const ownVersion = async (c: C) => {
@@ -307,9 +372,9 @@ const ownVersion = async (c: C) => {
 
 app.get("/manage/:id", async (c) => {
   const p = await own(c), user = needUser(c);
-  const [versions, gallery, tagMap] = await Promise.all([P.getVersions(c.env, p, user), P.getGallery(c.env, p.id), P.getTags(c.env, [p.id])]);
+  const [versions, gallery, tagMap, days] = await Promise.all([P.getVersions(c.env, p, user), P.getGallery(c.env, p.id), P.getTags(c.env, [p.id]), S.downloadsByDay(c.env, [p.id])]);
   const tags = tagMap.get(p.id)!;
-  return page(c, `Edit ${p.title}`, <A.Manage p={p} versions={versions} gallery={gallery} tags={tags} missing={P.missingForPublish(p, versions, tags.category)} user={user} />);
+  return page(c, `Edit ${p.title}`, <A.Manage p={p} days={days} versions={versions} gallery={gallery} tags={tags} missing={P.missingForPublish(p, versions, tags.category)} user={user} />);
 });
 app.post("/manage/:id", async (c) => {
   const p = await own(c), f = await form(c);

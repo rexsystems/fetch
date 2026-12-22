@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Env, User } from "../env";
 import { AI_LEVELS, CATEGORIES, CHANNELS, FALLBACK_GAME_VERSIONS, LICENSES, LOADERS, MAX_FILE, MAX_GALLERY, MAX_IMAGE, TYPES, TYPE_LABEL, type AiLevel, type ProjectType } from "./catalog";
 import { scanFile, type Finding, type ScanResult } from "./scan";
+import { DAY, notify, notifyFollowers } from "./social";
 import { UserError, formatSize, hex, parseJson, randomId, sha256, slugify } from "./util";
 import { memorySource, r2Source } from "./zip";
 
@@ -10,13 +11,13 @@ export type Status = "draft" | "review" | "published" | "rejected";
 
 export interface Project {
   id: string; slug: string; owner_id: string; type: ProjectType; title: string; summary: string; body: string;
-  icon_key: string | null; ai: AiLevel; ai_note: string; license: string; links: string; status: Status; review_note: string;
+  icon_key: string | null; ai: AiLevel; ai_stated: number; ai_note: string; license: string; links: string; status: Status; review_note: string;
   pending: string | null; created_via: Via; downloads: number; follows: number; created_at: number; updated_at: number;
   published_at: number | null; owner: string;
 }
 export interface Version {
   id: string; project_id: string; number: string; channel: "release" | "beta" | "alpha"; changelog: string; loaders: string;
-  game_versions: string; status: Status; created_via: Via; downloads: number; created_at: number; published_at: number | null;
+  game_versions: string; depends: string; status: Status; created_via: Via; downloads: number; created_at: number; published_at: number | null;
   file_id: string | null; file_name: string | null; file_size: number | null; sha512: string | null; r2_key: string | null;
   scan: "pending" | "clean" | "review" | "blocked" | null; scan_report: string | null;
 }
@@ -163,7 +164,7 @@ export async function search(env: Env, s: SearchParams): Promise<{ hits: Project
     args.push(terms.map((t) => `"${t}"*`).join(" "));
   }
   if (s.type && (TYPES as readonly string[]).includes(s.type)) { where.push("p.type = ?"); args.push(s.type); }
-  if (s.ai === "none") where.push("p.ai = 'none'");
+  if (s.ai === "none") where.push("p.ai = 'none' AND p.ai_stated = 1");
   else if (s.ai === "not-generated") where.push("p.ai != 'generated'");
   else if (s.ai === "generated") where.push("p.ai = 'generated'");
   // Categories narrow the list; loaders and game versions mean "works on any of these".
@@ -239,7 +240,10 @@ export async function updateProject(env: Env, user: User, p: Project, raw: unkno
   if (!Object.keys(d).length) throw new UserError("There's nothing to change.");
   if (via === "mcp" && (p.status === "published" || p.status === "review")) {
     const merged = { ...parseJson<ProjectPatch>(p.pending, {}), ...d };
-    await env.DB.prepare("UPDATE projects SET pending = ? WHERE id = ?").bind(JSON.stringify(merged), p.id).run();
+    await env.DB.batch([
+      env.DB.prepare("UPDATE projects SET pending = ? WHERE id = ?").bind(JSON.stringify(merged), p.id),
+      ...(p.pending ? [] : [notify(env, p.owner_id, "suggestion", `Your AI wants to change ${p.title}`, "Read the changes, then accept or discard them.", `/manage/${p.id}`)]),
+    ]);
     return { applied: false };
   }
   await writePatch(env, p, d);
@@ -252,6 +256,7 @@ async function writePatch(env: Env, p: Project, d: ProjectPatch, clearPending = 
   for (const k of ["title", "summary", "body", "license", "ai", "ai_note"] as const) {
     if (d[k] !== undefined) { set.push(`${k} = ?`); args.push(d[k]); }
   }
+  if (d.ai !== undefined) set.push("ai_stated = 1");
   if (d.links) { set.push("links = ?"); args.push(JSON.stringify(d.links)); }
   if (clearPending) set.push("pending = NULL");
   await env.DB.batch([
@@ -375,6 +380,7 @@ export async function storeFile(env: Env, p: Project, v: Version, name: string, 
     await env.FILES.delete(key);
     throw new UserError("This version changed while the file was uploading. Reload and try again.", 409);
   }
+  if (result.detected.depends) await env.DB.prepare("UPDATE versions SET depends = ? WHERE id = ?").bind(JSON.stringify(result.detected.depends), v.id).run();
   if (v.r2_key) await env.FILES.delete(v.r2_key);
   return result;
 }
@@ -433,6 +439,7 @@ export async function submitVersion(env: Env, user: User, p: Project, v: Version
     await env.DB.batch([
       env.DB.prepare(`UPDATE versions SET status = 'published', published_at = ? WHERE id = ? AND status IN ${EDITABLE} AND EXISTS (SELECT 1 FROM files f WHERE f.version_id = versions.id AND f.scan = 'clean')`).bind(now, v.id),
       ...publishedEvent(env, p.id, now),
+      notifyFollowers(env, p, v.number),
     ]);
     return "published";
   }
@@ -450,8 +457,11 @@ export async function withdraw(env: Env, p: Project) {
 
 export async function reviewProject(env: Env, p: Project, approve: boolean, note: string) {
   const now = Date.now();
+  const waiting = (await env.DB.prepare("SELECT number FROM versions WHERE project_id = ? AND status = 'review'").bind(p.id).all<{ number: string }>()).results;
   if (approve) {
     await env.DB.batch([
+      notify(env, p.owner_id, "approved", `${p.title} is public`, waiting.length ? `Approved: ${waiting.map((v) => v.number).join(", ")}.` : "A moderator approved it.", `/${p.type}/${p.slug}`),
+      ...(p.status === "published" ? waiting.map((v) => notifyFollowers(env, p, v.number)) : []),
       env.DB.prepare("UPDATE versions SET status = 'published', published_at = ? WHERE project_id = ? AND status = 'review'").bind(now, p.id),
       env.DB.prepare("UPDATE projects SET status = 'published', published_at = COALESCE(published_at, ?), review_note = '' WHERE id = ?").bind(now, p.id),
       env.DB.prepare("UPDATE users SET trusted = 1 WHERE id = ?").bind(p.owner_id),
@@ -461,6 +471,7 @@ export async function reviewProject(env: Env, p: Project, approve: boolean, note
   }
   if (!note.trim()) throw new UserError("Say what has to change, so the owner can fix it.");
   await env.DB.batch([
+    notify(env, p.owner_id, "changes", `${p.title} needs changes`, note.trim(), `/manage/${p.id}`),
     env.DB.prepare("UPDATE versions SET status = 'rejected' WHERE project_id = ? AND status = 'review'").bind(p.id),
     // A new version that fails review doesn't take the whole project down.
     env.DB.prepare("UPDATE projects SET status = CASE WHEN status = 'review' THEN 'rejected' ELSE status END, review_note = ? WHERE id = ?").bind(note.trim().slice(0, 1000), p.id),
@@ -470,7 +481,10 @@ export async function reviewProject(env: Env, p: Project, approve: boolean, note
 export async function takeDown(env: Env, p: Project, note: string) {
   if (!note.trim()) throw new UserError("Say why, so the owner knows.");
   await env.DB.prepare("UPDATE projects SET status = 'rejected', review_note = ? WHERE id = ?").bind(note.trim().slice(0, 1000), p.id).run();
-  await env.DB.prepare("UPDATE users SET trusted = 0 WHERE id = ?").bind(p.owner_id).run();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET trusted = 0 WHERE id = ?").bind(p.owner_id),
+    notify(env, p.owner_id, "changes", `${p.title} was taken down`, note.trim(), `/manage/${p.id}`),
+  ]);
 }
 
 // ---------------------------------------------------------------- images and upload links
@@ -536,13 +550,14 @@ export async function takeUploadLink(env: Env, token: string) {
 
 export async function countDownload(env: Env, v: Version, ip: string) {
   const salt = await env.DB.prepare("SELECT value FROM settings WHERE key = 'ip_salt'").first<string>("value");
-  const day = Math.floor(Date.now() / 86400_000);
+  const day = Math.floor(Date.now() / DAY);
   const who = (await sha256(`${salt}:${day}:${ip}`)).slice(0, 24);
   const r = await env.DB.prepare("INSERT OR IGNORE INTO download_log (file_id, who, day) VALUES (?,?,?)").bind(v.file_id, who, day).run();
   if (!r.meta.changes) return;
   await env.DB.batch([
     env.DB.prepare("UPDATE versions SET downloads = downloads + 1 WHERE id = ?").bind(v.id),
     env.DB.prepare("UPDATE projects SET downloads = downloads + 1 WHERE id = ?").bind(v.project_id),
+    env.DB.prepare("INSERT INTO daily (project_id, day, downloads) VALUES (?, ?, 1) ON CONFLICT(project_id, day) DO UPDATE SET downloads = downloads + 1").bind(v.project_id, day),
   ]);
 }
 
@@ -560,7 +575,9 @@ export async function nightly(env: Env) {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(now),
     env.DB.prepare("DELETE FROM uploads WHERE expires_at < ?").bind(now),
-    env.DB.prepare("DELETE FROM download_log WHERE day < ?").bind(Math.floor(now / 86400_000) - 1),
+    env.DB.prepare("DELETE FROM download_log WHERE day < ?").bind(Math.floor(now / DAY) - 1),
+    env.DB.prepare("DELETE FROM daily WHERE day < ?").bind(Math.floor(now / DAY) - 400),
+    env.DB.prepare("DELETE FROM notifications WHERE created_at < ?").bind(now - 120 * DAY),
   ]);
   await refreshGameVersions(env);
 }

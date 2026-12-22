@@ -163,9 +163,32 @@ ok(r.t.includes("Test AI"), "Settings lists the connected AI");
 await alice.post("/settings/apps/revoke", { id: r.t.match(/apps\/revoke"><input type="hidden" name="id" value="([^"]+)"/)[1] });
 ok((await rpc("tools/list", {}, tk.access_token)).s === 401, "disconnecting cuts it off");
 
+// --- lists, notifications, imports, numbers
+await mallory.post(`/resourcepack/${slug}/follow`, { on: "1" });
+r = await mallory.post("/lists", { name: "My server", about: "", public: "1" });
+const list = r.loc;
+ok(/^\/list\//.test(list ?? ""), "make a list", r.s);
+await mallory.post(`/save/${pid}`, { list: list.split("/").pop(), name: "" });
+ok((await anonC.get(list)).t.includes("Moon Rocks"), "a public list shows what's in it");
+await mallory.post(list, { name: "My server", about: "" });
+ok((await anonC.get(list)).s === 404 && (await mallory.get(list)).s === 200, "a private list is private");
+ok((await alice.post(list, { name: "Mine now" })).s === 404 && (await alice.post(`${list}/delete`, {})).s === 404, "another account can't touch it");
+const v3 = (await tool("create_version", { project: pid, number: "1.1.0", game_versions: ["1.21.5"] })).d.version.id;
+await tool("build_pack", { version_id: v3, file_name: "m.zip", files: [{ path: "pack.mcmeta", text: '{"pack":{"pack_format":46}}' }, { path: "assets/minecraft/a.json", text: "{}" }] });
+await alice.post(`/manage/${pid}/versions/${v3}/publish`, {});
+ok((await mallory.get("/")).t.includes("Notifications, 1 new"), "followers hear about a new version");
+ok((await mallory.get("/notifications")).t.includes("1.1.0 is out"), "and can read it");
+await new Promise((x) => setTimeout(x, 300));
+ok(!(await mallory.get("/")).t.includes("Notifications, 1 new"), "reading clears the count");
+ok((await alice.get("/notifications")).t.includes("is public"), "the author hears it was approved");
+ok(/<rect[^>]*><title>[^<]*: [1-9]\d*</.test((await alice.get(`/manage/${pid}`)).t), "the chart counts the download");
+ok((await alice.post("/import", { repo: "not a repo", type: "plugin", ai: "none" })).s === 400, "import needs a real address");
+ok((await alice.post("/import", { repo: "https://github.com/a/b", type: "plugin", ai: "none" })).s === 303 && (await alice.get("/import")).t.includes("a/b"), "import joins the queue");
+ok(JSON.parse((await mallory.post(`/resourcepack/${slug}/follow`, { on: "0" }, { Accept: "application/json" })).t).following === false, "unfollow without a reload");
+
 // --- other pages, follow, report, recovery, deletion
 for (const p of ["/", "/plugins", "/resource-packs?ai=generated", "/datapacks", "/search?q=homes", "/connect", "/rules", "/privacy", "/api", "/login", "/signup", "/recover", `/user/${alice.name}`, "/sitemap.xml", "/robots.txt", "/llms.txt", `/resourcepack/${slug}/versions`, `/resourcepack/${slug}/version/${vid}`]) ok((await anonC.get(p)).s === 200, `page ${p.replace(slug, ":slug").replace(vid, ":vid")}`);
-for (const p of ["/manage", "/new", "/following", "/settings", `/manage/${plug}`, vurl, `/manage/${plug}/versions/new`]) ok((await alice.get(p)).s === 200, `signed in ${p.replace(plug, ":id")}`);
+for (const p of ["/manage", "/new", "/import", "/lists", "/notifications", "/following", "/settings", `/manage/${plug}`, vurl, `/manage/${plug}/versions/new`]) ok((await alice.get(p)).s === 200, `signed in ${p.replace(plug, ":id")}`);
 ok((await anonC.get("/nope")).s === 404 && (await anonC.get("/manage")).s === 302, "missing pages and login redirect");
 await mallory.post(`/resourcepack/${slug}/follow`, { on: "1" });
 ok((await (await fetch(`${B}/api/v1/project/${slug}`)).json()).follows === 1, "follow");
