@@ -2,18 +2,21 @@
 
 # Fetch
 
-A home for free Minecraft plugins, resource packs and datapacks. AI-made work is welcome, and always labelled.
+A home for free Minecraft plugins, mods, resource packs, datapacks, shaders and modpacks. AI-made work is welcome, and always labelled.
 
 **[fetch.rexsystems.me](https://fetch.rexsystems.me)**
 
-- Search by type, category, Minecraft version, server software and how much AI was used
+- Search by type, category, Minecraft version, loader, license and how much AI was used, with results while you type
 - Project pages with versions, changelogs, a gallery, what a plugin needs, and a download picker for your Minecraft version and server
 - Lists for each of your servers, follows, and notifications when something has a new version
 - Downloads per day for your own projects
 - A built-in **MCP server**, so your AI can write the page, make versions and send the files
 - Import from GitHub releases, or from Modrinth for projects on your own account
 - Automatic file checks, and a moderation queue for new accounts and anything risky
-- A public JSON API
+- Members on a project, two-step login, and a list of the devices you're logged in on
+- A **public API**, with keys that can only do what you allow, and one request to release from CI
+- Atom feeds and README badges for every project
+- The server is Rust, compiled to WebAssembly. A page is rendered in well under a millisecond
 
 ## Connect your AI
 
@@ -23,25 +26,43 @@ claude mcp add --transport http fetch https://fetch.rexsystems.me/mcp
 
 In Claude on the web or phone, add `https://fetch.rexsystems.me/mcp` as a custom connector. Other clients can use the same address, with OAuth or a token from Settings.
 
-An AI can only make drafts. Publishing, deleting and accepting changes to a public project need a person logged in on the site. There is no MCP tool for them, and the site's own actions don't accept MCP tokens.
+An AI can only make drafts. Publishing, deleting and accepting changes to a public project need a person logged in on the site, or an API key that was given that permission. There is no MCP tool for them.
+
+## API
+
+No key is needed to read public projects:
+
+```bash
+curl "https://fetch.rexsystems.me/api/v1/search?q=crates&loader=paper&version=1.21.4"
+```
+
+With a key from Settings, a build can release itself:
+
+```bash
+curl -T build/libs/my-plugin.jar \
+  -H "Authorization: Bearer $FETCH_KEY" \
+  "https://fetch.rexsystems.me/api/v1/project/my-plugin/release?number=1.2.0&publish=1"
+```
+
+[The guide](https://fetch.rexsystems.me/api) lists every endpoint, and there's an [OpenAPI file](https://fetch.rexsystems.me/api/v1/openapi.json).
 
 ## How files are checked
 
-`src/lib/scan.ts` reads every upload. Known malware and broken files are blocked. Risky code, such as starting programs or loading classes from the network, goes to a moderator. A clean file from an account with an approved project goes live right away. It's a filter, not an antivirus.
+`core/src/scan.rs` reads every upload. Known malware and broken files are blocked. Risky code, such as starting programs or loading classes from the network, goes to a moderator. A clean file from an account with an approved project goes live right away. It's a filter, not an antivirus.
 
 ## Run it
 
-Needs Node 22 or newer.
+Needs Node 22 or newer and [Rust](https://rustup.rs). The first build also installs `worker-build`.
 
 ```bash
 npm install
+rustup target add wasm32-unknown-unknown
 npm run dev        # http://localhost:8787, with a local database and file storage
-npm test           # unit tests
-npm run check      # types
-node test/e2e.mjs  # the whole flow, against a running `npm run dev`
+npm test           # Rust tests
+npm run test:e2e   # the whole flow, against a running `npm run dev`
 ```
 
-It runs on Cloudflare Workers, with D1 for data, R2 for files and KV for OAuth. It fits the free plan: anything that needs more than 10 ms of CPU runs in a Durable Object (`src/heavy.ts`), and pages are cached for a minute for people who aren't logged in. To host your own copy, make those three, put their ids, your domain and `BASE_URL` in `wrangler.jsonc`, then run `npm run deploy`. Your first admin is set by hand:
+It runs on Cloudflare Workers, with D1 for data and R2 for files. It fits the free plan: anything that needs more than 10 ms of CPU runs in a Durable Object (`src/heavy.rs`), and pages are cached for people who aren't logged in. To host your own copy, make those two, put their ids, your domain, `BASE_URL` and a [Turnstile](https://developers.cloudflare.com/turnstile/) sitekey in `wrangler.jsonc`, store the widget's secret with `npx wrangler secret put TURNSTILE_SECRET`, then run `npm run deploy`. Without that secret nobody can log in, which is on purpose. Your first admin is set by hand:
 
 ```bash
 npx wrangler d1 execute DB --remote --command "UPDATE users SET role = 'admin' WHERE username = 'you'"
@@ -49,12 +70,12 @@ npx wrangler d1 execute DB --remote --command "UPDATE users SET role = 'admin' W
 
 | Where | What |
 |---|---|
-| `src/app.tsx` | Every page and route |
-| `src/routes/mcp.ts` | The MCP tools |
-| `src/lib/projects.ts` | Projects, versions, files, publishing and review |
-| `src/lib/github.ts`, `src/lib/remote.ts` | The GitHub and Modrinth imports |
-| `src/lib/social.ts` | Lists, notifications and download counts |
-| `src/views/` | HTML. The reasons behind the look are in [DESIGN.md](DESIGN.md) |
+| `core/` | Everything that doesn't touch the network: pages, file checks, zip, Markdown. Tested natively |
+| `src/web.rs` | Every page and form |
+| `src/api.rs`, `src/mcp.rs`, `src/oauth.rs` | The API, the MCP server and its login |
+| `src/projects.rs`, `src/auth.rs` | Projects, versions, publishing and review. Accounts and Turnstile |
+| `src/remote.rs` | The GitHub and Modrinth imports |
+| `web/` | The style and the script. The reasons behind the look are in [DESIGN.md](DESIGN.md) |
 | `migrations/` | Database |
 
 ## License

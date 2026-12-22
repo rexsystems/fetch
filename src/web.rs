@@ -1,0 +1,659 @@
+//! Every address on the site, and the cache in front of it.
+use crate::auth::*;
+use crate::core::*;
+use crate::projects::*;
+use crate::{api, oauth, q, remote};
+use fetch_core::catalog::*;
+use fetch_core::model::*;
+use fetch_core::util::*;
+use fetch_core::views::account::{self, Auth};
+use fetch_core::views::ui::{Look, Meta, layout};
+use fetch_core::views::{docs, manage, pages, project};
+use fetch_core::{Fail, input, markdown};
+use maud::Markup;
+use serde::Deserialize;
+use serde_json::json;
+use std::cell::RefCell;
+use std::rc::Rc;
+use worker::*;
+
+const CSS: &str = env!("FETCH_CSS");
+const JS: &str = env!("FETCH_JS");
+/// How long a page for everyone counts as new, and how long it may still be shown while a newer one is made.
+const FRESH: i64 = 45_000;
+const STALE: i64 = 600_000;
+
+/// One request, and who sent it.
+pub struct Cx { pub core: Core, pub ctx: Option<Rc<Context>>, pub method: Method, pub path: String, pub raw_query: String, pub query: Params, headers: Headers, pub ip: String, user: Option<User>, cookies: RefCell<Vec<String>> }
+impl Cx {
+    pub fn header(&self, k: &str) -> String { self.headers.get(k).ok().flatten().unwrap_or_default() }
+    pub fn seg(&self) -> Vec<&str> { self.path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect() }
+    fn cookie(&self, name: &str) -> String { self.header("Cookie").split(';').filter_map(|c| c.trim().split_once('=')).find(|c| c.0 == name).map(|c| c.1.to_string()).unwrap_or_default() }
+    fn session_cookie(&self) -> &'static str { if self.core.local() { "fetch_session" } else { "__Host-fetch" } }
+    fn set_session(&self, token: &str, days: i64) { self.cookies.borrow_mut().push(format!("{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}", self.session_cookie(), days * 86_400, if self.core.local() { "" } else { "; Secure" })) }
+    fn look(&self) -> Look { let t = self.cookie("theme"); Look { user: self.user.clone(), theme: if t == "dark" || t == "light" { t } else { "auto".into() }, base: self.core.base.clone(), sitekey: if self.core.local() { String::new() } else { self.core.env.var("TURNSTILE_SITEKEY").map(|v| v.to_string()).unwrap_or_default() }, css: CSS, js: JS } }
+    fn me(&self) -> Res<&User> { match &self.user { Some(u) => Ok(u), None => stop(401, "Log in first.") } }
+    /// Someone who isn't logged in gets the same page as everyone else.
+    fn everyone(&self) -> bool { self.method == Method::Get && self.cookie(self.session_cookie()).is_empty() && self.header("Authorization").is_empty() }
+    fn later(&self, f: impl Future<Output = Res<()>> + 'static) { if let Some(c) = &self.ctx { c.wait_until(async move { if let Err(e) = f.await { console_error!("later: {e:?}") } }) } }
+    /// app.js sends forms itself, so a mistake can be shown next to the form instead of on a new page.
+    fn wants_json(&self) -> bool { self.path.starts_with("/api/") || self.path.starts_with("/upload/") || self.method == Method::Put || self.header("Accept").contains("application/json") || !self.header("X-Fetch").is_empty() }
+}
+
+pub fn content_length(cx: &Cx) -> Res<u64> { match cx.header("Content-Length").parse() { Ok(n) => Ok(n), Err(_) => stop(411, "The upload has to say how big the file is. Send it as a plain file, not as a stream.") } }
+pub async fn body_bytes(cx: &Cx, req: &mut Request) -> Res<Vec<u8>> { if content_length(cx)? > MAX_IMAGE as u64 { return stop(413, "Images can be up to 4 MB.") } Ok(req.bytes().await?) }
+
+pub fn read_search(q: &Params, kind: &str, [c, l, v]: [&str; 3]) -> Search {
+    Search { q: cut(q.get("q"), 100).into(), kind: Kind::parse(kind), categories: q.all(c), loaders: q.all(l), games: q.all(v), license: q.get("license").into(), ai: q.get("ai").into(), sort: q.get("sort").into(), page: q.get("page").parse::<i64>().unwrap_or(1).clamp(1, 10_000), limit: 0 }
+}
+
+// ---------------------------------------------------------------- answers
+
+fn send(body: String, mime: &str, status: u16, more: &[(&str, &str)]) -> Res<Response> {
+    let h = Headers::new();
+    h.set("Content-Type", mime)?;
+    for (k, v) in more { h.set(k, v)? }
+    Ok(Response::ok(body)?.with_headers(h).with_status(status))
+}
+fn contents(o: &Object) -> Res<ResponseBody> { match o.body() { Some(b) => Ok(b.response_body()?), None => stop(404, "There's no file here.") } }
+fn go(to: impl AsRef<str>, status: u16) -> Res<Response> { let h = Headers::new(); h.set("Location", to.as_ref())?; Ok(Response::empty()?.with_headers(h).with_status(status)) }
+fn done(to: String) -> Res<Response> { go(to, 303) }
+fn notice(m: &str) -> &'static str {
+    match m {
+        "saved" => "Saved.", "created" => "Draft created. Add a version and a description next.", "published" => "Published. It's public now.", "review" => "Sent for review. A moderator will look at it.", "withdrawn" => "It's private again.", "deleted" => "Deleted.",
+        "reported" => "Thanks. A moderator will read your report.", "imported" => "Imported as a draft.", "linked" => "Your Modrinth account is linked.", "done" => "Done.", "discarded" => "Suggestions discarded.", "revoked" => "Disconnected.", "password" => "Password changed.", "listed" => "Your lists are saved.",
+        "queued" => "On it. This takes a few seconds.", "invited" => "Invited. They'll see it in their notifications.", "joined" => "You're on the project now.", "left" => "Done. They're off the project.", "totp" => "Two-step login is on.", "nototp" => "Two-step login is off.", "handed" => "Handed over.", _ => "",
+    }
+}
+fn page(cx: &Cx, status: u16, mut m: Meta, body: Markup) -> Res<Response> {
+    if m.notice.is_empty() { m.notice = notice(cx.query.get("m")) }
+    let csp = if m.turnstile {
+        "default-src 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self'; font-src 'self'; img-src 'self' https: data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+    } else { "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' https: data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'" };
+    send(layout(&cx.look(), m, body), "text/html; charset=utf-8", status, &[("Content-Security-Policy", csp), ("X-Frame-Options", "DENY"), ("Vary", "Cookie")])
+}
+fn failed(cx: &Cx, e: Oops) -> Res<Response> {
+    let (status, msg) = match e { Oops::Said(Fail { status, msg }) => (status, msg), Oops::Bug(m) => { console_error!("{} {}: {m}", cx.method.to_string(), cx.path); (500, "It's our side, not yours. Try again in a moment.".into()) } };
+    if cx.wants_json() { return send(json!({ "error": msg }).to_string(), "application/json", status, if status == 429 { &[("Retry-After", "60")] } else { &[] }) }
+    if status == 401 && cx.method == Method::Get { return go(format!("/login?next={}", enc(&cx.path)), 302) }
+    page(cx, status, Meta { title: if status == 404 { "Not found" } else { "Error" }, hidden: true, ..Default::default() }, pages::error_page(status, &msg))
+}
+
+// ---------------------------------------------------------------- the front door
+
+pub async fn serve(mut req: Request, env: Env, ctx: Context) -> Result<Response> {
+    let core = match Core::new(env) { Ok(c) => c, Err(e) => { console_error!("{e:?}"); return Response::error("Fetch isn't set up right.", 500) } };
+    let url = req.url()?;
+    let raw_query = url.query().unwrap_or("").to_string();
+    let mut cx = Cx { core, ctx: Some(Rc::new(ctx)), method: req.method(), path: url.path().to_string(), query: Params::parse(&raw_query), raw_query, headers: req.headers().clone(), ip: req.headers().get("CF-Connecting-IP")?.unwrap_or("local".into()), user: None, cookies: RefCell::default() };
+    let r = match cached(&mut cx, &mut req).await { Ok(r) => Ok(r), Err(e) => failed(&cx, e) };
+    let mut r = match r { Ok(r) => r, Err(e) => { console_error!("{e:?}"); return Response::error("Something broke. Try again in a moment.", 500) } };
+    let html = r.headers().get("Content-Type")?.is_some_and(|t| t.starts_with("text/html"));
+    let h = r.headers_mut();
+    for (k, v) in [("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "strict-origin-when-cross-origin"), ("Strict-Transport-Security", "max-age=31536000")] { h.set(k, v)? }
+    if html { h.set("Cache-Control", "private, no-cache")? }
+    if cx.path.starts_with("/api/v1") || cx.path.starts_with("/oauth/") || cx.path.starts_with("/.well-known/") || cx.path == "/mcp" { h.set("Access-Control-Allow-Origin", "*")?; h.set("Access-Control-Expose-Headers", "WWW-Authenticate, Retry-After")? }
+    for c in cx.cookies.borrow().iter() { h.append("Set-Cookie", c)? }
+    Ok(r)
+}
+
+/// Pages for everyone come out of the cache. One that's getting old is still sent at once, and a new one is made behind it.
+async fn cached(cx: &mut Cx, req: &mut Request) -> Res<Response> {
+    let first = cx.seg().first().map(|s| s.to_string()).unwrap_or_default();
+    let is_api = cx.path.starts_with("/api/v1");
+    let skip = matches!(first.as_str(), "login" | "signup" | "recover" | "list" | "dl" | "media" | "upload" | "mcp" | "oauth" | "authorize" | "manage" | "settings" | "new" | "moderation" | "notifications" | ".well-known") || cx.query.has("m") || (is_api && !matches!(cx.seg().get(2), Some(&"search" | &"project" | &"tags" | &"stats" | &"openapi.json")));
+    if skip || !cx.everyone() { return route(cx, Some(req)).await }
+    if is_api && !cx.core.limit("RL_API", &cx.ip).await? { return stop(429, "Too many requests. Wait a minute, then go slower. A key raises the limit.") }
+    let (theme, view) = (cx.cookie("theme"), cx.cookie("view"));
+    let look = if is_api { String::new() } else { format!("{}{}{CSS}{JS}", if theme == "dark" || theme == "light" { &theme } else { "" }, if view == "list" { "list" } else { "" }) };
+    let key = format!("{}{}?{}&__look={}", cx.core.base, cx.path, cx.raw_query, enc(&look));
+    let cache = Cache::default();
+    if let Some(mut hit) = cache.get(key.as_str(), false).await? {
+        let born: i64 = hit.headers().get("X-Born")?.and_then(|b| b.parse().ok()).unwrap_or(0);
+        if now() - born < STALE {
+            if now() - born > FRESH && let Some(ctx) = &cx.ctx {
+                let mut again = Cx { core: cx.core.clone(), ctx: None, method: Method::Get, path: cx.path.clone(), raw_query: cx.raw_query.clone(), query: cx.query.clone(), headers: Headers::new(), ip: "local".into(), user: None, cookies: RefCell::default() };
+                again.headers.set("Cookie", &format!("theme={theme}; view={view}"))?;
+                ctx.wait_until(async move { match route(&mut again, None).await { Ok(r) => { if let Err(e) = keep(&key, r).await { console_error!("cache: {e:?}") } } Err(Oops::Said(_)) => { let _ = Cache::default().delete(key.as_str(), false).await; } Err(e) => console_error!("again: {e:?}") } });
+            }
+            let h = Headers::new();
+            for (k, v) in hit.headers().entries() { if !matches!(k.as_str(), "x-born" | "cache-control" | "age" | "cf-cache-status") { h.set(&k, &v)? } }
+            h.set("X-Cache", "hit")?;
+            return Ok(Response::from_bytes(hit.bytes().await?)?.with_headers(h));
+        }
+    }
+    let mut r = route(cx, Some(req)).await?;
+    if r.status_code() == 200 { let copy = r.cloned()?; cx.later(async move { keep(&key, copy).await }) }
+    Ok(r)
+}
+async fn keep(key: &str, r: Response) -> Res<()> {
+    if r.status_code() != 200 { return Ok(()) }
+    let mut r = r;
+    let h = Headers::new();
+    for (k, v) in r.headers().entries() { h.set(&k, &v)? }
+    h.set("Cache-Control", &format!("public, max-age={}", STALE / 1000))?;
+    h.set("X-Born", &now().to_string())?;
+    h.delete("Vary")?;
+    let body = r.bytes().await?;
+    Cache::default().put(key, Response::from_bytes(body)?.with_headers(h)).await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- addresses
+
+async fn route(cx: &mut Cx, req: Option<&mut Request>) -> Res<Response> {
+    let get = matches!(cx.method, Method::Get | Method::Head);
+    let path = cx.path.clone();
+    let seg: Vec<&str> = path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    let c = cx.core.clone();
+    let mut blank = Request::new("https://fetch/", Method::Get)?;
+    let req = req.unwrap_or(&mut blank);
+
+    // Addresses for programs. They don't know about cookies.
+    if cx.method == Method::Options { return send(String::new(), "text/plain", 204, &[("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE"), ("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID"), ("Access-Control-Max-Age", "86400")]) }
+    match seg.as_slice() {
+        ["api", "v1", ..] => return api::handle(cx, req).await,
+        ["mcp"] => return mcp(cx, req).await,
+        [".well-known", "oauth-protected-resource", ..] => return api::json(200, &oauth::resource_info(&c.base)),
+        [".well-known", "oauth-authorization-server", ..] | [".well-known", "openid-configuration"] => return api::json(200, &oauth::server_info(&c.base)),
+        ["oauth", what] if cx.method == Method::Post => {
+            if !c.limit("RL_AUTH", &format!("oauth:{}", cx.ip)).await? { return stop(429, "Too many tries. Wait a minute, then try again.") }
+            let body = req.text().await?;
+            let r = match *what { "register" => match serde_json::from_str(&body) { Ok(v) => oauth::register(&c, &v).await?, Err(_) => Err(oauth::Refused(400, "invalid_client_metadata", "Send JSON")) }, "token" => oauth::token(&c, &Params::parse(&body)).await?, "revoke" => { oauth::revoke(&c, Params::parse(&body).get("token")).await?; Ok(json!({})) } _ => return stop(404, "There's nothing here.") };
+            return match r { Ok(v) => { let r = api::json(if *what == "register" { 201 } else { 200 }, &v)?; r.headers().set("Cache-Control", "no-store")?; Ok(r) } Err(oauth::Refused(s, e, d)) => api::json(s, &json!({ "error": e, "error_description": d })) };
+        }
+        ["media", key] if get && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.') => {
+            let Some(o) = c.files()?.get(format!("media/{key}")).execute().await? else { return send("Not found".into(), "text/plain", 404, &[]) };
+            let h = Headers::new();
+            h.set("Content-Type", &o.http_metadata().content_type.unwrap_or("application/octet-stream".into()))?;
+            h.set("ETag", &o.http_etag())?;
+            h.set("Cache-Control", "public, max-age=31536000, immutable")?;
+            h.set("Access-Control-Allow-Origin", "*")?;
+            return Ok(Response::from_body(contents(&o)?)?.with_headers(h));
+        }
+        ["upload", token] if cx.method == Method::Put => return upload_link(cx, req, token).await,
+        ["badge", slug, what] if get => return badge(&c, slug, what.trim_end_matches(".svg")).await,
+        ["robots.txt"] => return send(format!("User-agent: *\nDisallow: /manage\nDisallow: /settings\nDisallow: /dl/\nSitemap: {}/sitemap.xml\n", c.base), "text/plain", 200, &[]),
+        ["llms.txt"] => return send(format!("# Fetch\n\n> Free Minecraft plugins, mods, modpacks, resource packs, datapacks and shaders. AI-made work is welcome and always labelled.\n\n- MCP server (search, and make drafts for a person to publish): {0}/mcp\n- JSON API: {0}/api, as OpenAPI: {0}/api/v1/openapi.json\n- How to connect: {0}/connect\n- Rules: {0}/rules\n", c.base), "text/plain; charset=utf-8", 200, &[]),
+        ["opensearch.xml"] => return send(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><OpenSearchDescription xmlns=\"http://a9.com/-/spec/opensearch/1.1/\"><ShortName>Fetch</ShortName><Description>Free Minecraft plugins, mods and packs</Description><Image height=\"16\" width=\"16\" type=\"image/svg+xml\">{0}/favicon.svg</Image><Url type=\"text/html\" template=\"{0}/search?q={{searchTerms}}\"/></OpenSearchDescription>", c.base), "application/opensearchdescription+xml", 200, &[]),
+        ["sitemap.xml"] => return sitemap(&c).await,
+        [k, slug, "feed.xml"] if get && Kind::parse(k).is_some() => return feed(&c, slug).await,
+        _ => {}
+    }
+
+    // Everything below is for people. Browsers always send Origin with these requests, so a mismatch or a missing one is not our own page.
+    if !get && cx.header("Origin") != c.base { return stop(403, "That request didn't come from this site. Reload the page and try again.") }
+    let token = cx.cookie(cx.session_cookie());
+    if !token.is_empty() { cx.user = from_session(&c, &token).await? }
+    if get { return people(cx, &seg).await }
+    if !matches!(seg.first(), Some(&"login" | &"signup" | &"recover")) { c.limit_write(&cx.me()?.id).await? }
+    if cx.method == Method::Put { return put(cx, req, &seg).await }
+    if seg == ["preview"] { return send(markdown::render(cut(&req.text().await?, 60_000)), "text/html; charset=utf-8", 200, &[]) }
+    let form = Params::parse(&req.text().await?);
+    post(cx, &seg, &form).await
+}
+
+async fn mcp(cx: &Cx, req: &mut Request) -> Res<Response> {
+    let c = &cx.core;
+    let auth = cx.header("Authorization");
+    let who = from_key(c, auth.strip_prefix("Bearer ").unwrap_or("")).await?.filter(|k| k.may("drafts"));
+    let Some(who) = who else {
+        let r = api::json(401, &json!({ "error": "invalid_token", "error_description": "Log in to use this server" }))?;
+        r.headers().set("WWW-Authenticate", &format!("Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"drafts\"{}", c.base, if auth.is_empty() { "" } else { ", error=\"invalid_token\"" }))?;
+        return Ok(r);
+    };
+    if cx.method != Method::Post { return send(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32000, "message": "This server only answers POST" } }).to_string(), "application/json", 405, &[("Allow", "POST")]) }
+    if content_length(cx).unwrap_or(0) > 14 << 20 { return stop(413, "That's over 14 MB. Use create_upload_link.") }
+    let mut init = RequestInit::new();
+    let h = Headers::new();
+    h.set("X-User", &who.user.id)?;
+    init.with_method(Method::Post).with_headers(h).with_body(Some(js_sys::Uint8Array::from(&req.bytes().await?[..]).into()));
+    let mut r = c.heavy(&format!("mcp-{}", who.user.id), "mcp", init).await?;
+    let (status, body) = (r.status_code(), r.text().await?);
+    if status >= 500 { return Err(Oops::Bug(body)) }
+    send(body, "application/json", status, &[])
+}
+
+/// One-time upload links made for an AI. The link itself is the permission, so there's no cookie or origin check.
+async fn upload_link(cx: &Cx, req: &mut Request, token: &str) -> Res<Response> {
+    let c = &cx.core;
+    let gone = "This upload link has expired or was already used. Ask for a new one.";
+    let Some(t) = take_upload(c, token).await? else { return stop(404, gone) };
+    let Some(u) = user_by_id(c, &t.user_id).await? else { return stop(404, gone) };
+    c.limit_write(&u.id).await?;
+    if t.kind == "file" {
+        let (p, v) = own_version(c, &t.target_id, &u).await?;
+        let r = api::upload(cx, req, &p, &v, cx.query.get("name")).await?;
+        return api::json(200, &json!({ "ok": r.verdict != "blocked", "check": r.verdict, "findings": r.findings, "detected": r.detected }));
+    }
+    let p = own_project(c, &t.target_id, &u).await?;
+    let data = body_bytes(cx, req).await?;
+    if t.kind == "icon" { set_icon(c, &p, data, Via::Mcp).await? } else { add_shot(c, &p, data, cx.query.get("title"), Via::Mcp).await? }
+    api::json(200, &json!({ "ok": true }))
+}
+
+async fn badge(c: &Core, slug: &str, what: &str) -> Res<Response> {
+    let p = get_project(c, slug, None).await?;
+    let (label, value) = match what {
+        "downloads" => ("downloads", count(p.downloads)), "follows" => ("followers", count(p.follows)),
+        "version" => ("version", versions(c, &p, None).await?.first().map_or("none yet".into(), |v| v.number.clone())),
+        "game" => ("minecraft", compact(&tags_of(c, &p).await?.game, &games(c).await?).join(", ")),
+        _ => return stop(404, "Badges are downloads, follows, version and game."),
+    };
+    send(manage::badge(label, &value), "image/svg+xml", 200, &[("Cache-Control", "public, max-age=600"), ("Access-Control-Allow-Origin", "*")])
+}
+async fn feed(c: &Core, slug: &str) -> Res<Response> {
+    let p = get_project(c, slug, None).await?;
+    let at = format!("{}{}", c.base, p.url());
+    let items: String = versions(c, &p, None).await?.iter().take(30).map(|v| format!("<entry><id>{at}/version/{0}</id><title>{1} {2}</title><updated>{3}</updated><link href=\"{at}/version/{0}\"/><content type=\"html\">{4}</content></entry>", v.id, xml(&p.title), xml(&v.number), iso(v.when()), xml(&markdown::render(&v.changelog)))).collect();
+    send(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed xmlns=\"http://www.w3.org/2005/Atom\"><id>{at}</id><title>{}</title><updated>{}</updated><author><name>{}</name></author><link href=\"{at}\"/><link rel=\"self\" href=\"{at}/feed.xml\"/>{items}</feed>", xml(&p.title), iso(p.updated_at), xml(&p.owner)), "application/atom+xml; charset=utf-8", 200, &[])
+}
+async fn sitemap(c: &Core) -> Res<Response> {
+    #[derive(Deserialize)] struct R { kind: Kind, slug: String, updated_at: i64 }
+    let list: Vec<R> = q!(c, "SELECT kind, slug, updated_at FROM projects WHERE status = 'published' ORDER BY updated_at DESC LIMIT 20000").all().await?;
+    let fixed: String = ["/", "/connect", "/rules", "/api"].into_iter().chain(KINDS.iter().map(|k| k.path())).map(|u| format!("<url><loc>{}{u}</loc></url>", c.base)).collect();
+    let rest: String = list.iter().map(|p| format!("<url><loc>{}/{}/{}</loc><lastmod>{}</lastmod></url>", c.base, p.kind.id(), p.slug, iso(p.updated_at))).collect();
+    send(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">{fixed}{rest}</urlset>"), "application/xml", 200, &[])
+}
+
+// ---------------------------------------------------------------- pages
+
+async fn people(cx: &mut Cx, seg: &[&str]) -> Res<Response> {
+    let c = cx.core.clone();
+    let user = cx.user.clone();
+    let u = user.as_ref();
+    let q = cx.query.clone();
+    let private = matches!(seg.first(), Some(&"new" | &"import" | &"lists" | &"notifications" | &"manage" | &"settings" | &"following"));
+    if private && u.is_none() { return go(format!("/login?next={}", enc(&cx.path)), 302) }
+    if seg.first() == Some(&"moderation") && !u.is_some_and(User::is_mod) { return stop(404, "There's nothing here.") }
+
+    match seg {
+        [] => home(cx).await,
+        [k] if Kind::from_path(&cx.path).is_some() || *k == "search" => {
+            let kind = Kind::from_path(&cx.path);
+            let s = read_search(&q, kind.map_or("", |k| k.id()), ["c", "l", "v"]);
+            let (hits, known) = (search(&c, &s).await?, games(&c).await?);
+            let t = tags(&c, &hits.list).await?;
+            page(cx, 200, Meta { title: kind.map_or("Search", |k| k.many()), about: kind.map_or("", |k| k.about()), current: kind.map_or("", |k| k.id()), path: if cx.raw_query.is_empty() { &cx.path } else { "" }, hidden: !cx.raw_query.is_empty(), ..Default::default() }, pages::discover(&s, &hits, &t, &known, cx.cookie("view") != "list"))
+        }
+        [k, slug, rest @ ..] if Kind::parse(k).is_some() => show_project(cx, k, slug, rest).await,
+        ["user", name] => {
+            let Some(w) = user_row(&c, "u.username = ? AND u.banned = 0", name)?.one::<User>().await? else { return stop(404, "There's nobody here with that name.") };
+            let me = u.is_some_and(|u| u.id == w.id);
+            let list = projects_of(&c, &w.id, false).await?;
+            let (t, lists, known) = (tags(&c, &list).await?, lists_query(&c, &w.id, me, "")?.all().await?, games(&c).await?);
+            page(cx, 200, Meta { title: &w.username, path: &cx.path, about: &w.bio, ..Default::default() }, pages::user_page(&w, &list, &lists, &t, &known, me))
+        }
+        ["list", id] => {
+            let l = get_list(&c, id, u).await?;
+            let list = list_projects(&c, &l.id).await?;
+            let (t, known) = (tags(&c, &list).await?, games(&c).await?);
+            page(cx, 200, Meta { title: &l.name, about: &l.about, path: &cx.path, hidden: l.public == 0, ..Default::default() }, pages::list_page(&l, &list, &t, &known, u.is_some_and(|u| u.id == l.owner_id)))
+        }
+        ["connect"] => page(cx, 200, Meta { title: "Connect your AI", path: "/connect", current: "connect", ..Default::default() }, docs::connect(&c.base, u)),
+        ["rules"] => page(cx, 200, Meta { title: "Rules", path: "/rules", ..Default::default() }, docs::rules()),
+        ["privacy"] => page(cx, 200, Meta { title: "Privacy", path: "/privacy", ..Default::default() }, docs::privacy()),
+        ["api"] => page(cx, 200, Meta { title: "API", path: "/api", about: "A free JSON API for Minecraft plugins, mods and packs. Search, check files for updates, and release from your own scripts.", ..Default::default() }, docs::api(&c.base, u.is_some())),
+
+        [m @ ("login" | "signup" | "recover")] => {
+            if u.is_some() { return go(input::next(q.get("next")), 302) }
+            auth_page(cx, mode(m), "", "", 200)
+        }
+        ["authorize"] => {
+            let Some(u) = u else { return go(format!("/login?next={}", enc(&format!("/authorize?{}", cx.raw_query))), 302) };
+            let a = oauth::ask(&c, &cx.raw_query).await?;
+            page(cx, 200, Meta { title: "Allow access", hidden: true, ..Default::default() }, account::authorize(&a.name, &a.host(), &cx.raw_query, u))
+        }
+
+        ["new"] => page(cx, 200, Meta { title: "New project", ..Default::default() }, manage::new_project(Kind::parse(q.get("type")))),
+        ["import"] => page(cx, 200, Meta { title: "Import from GitHub", ..Default::default() }, manage::import(&remote::jobs(&c, &cx.me()?.id).await?)),
+        ["lists"] => page(cx, 200, Meta { title: "Your lists", ..Default::default() }, pages::lists(&lists_query(&c, &cx.me()?.id, true, "")?.all::<Collection>().await?)),
+        ["following"] => {
+            let list: Vec<Project> = q!(c, format!("SELECT {CARD} FROM follows f JOIN projects p ON p.id = f.project_id JOIN users u ON u.id = p.owner_id WHERE f.user_id = ? AND p.status = 'published' ORDER BY p.updated_at DESC LIMIT 90"), &cx.me()?.id).all().await?;
+            let (t, known) = (tags(&c, &list).await?, games(&c).await?);
+            page(cx, 200, Meta { title: "Following", ..Default::default() }, pages::following(&list, &t, &known))
+        }
+        ["notifications"] => {
+            let me = cx.me()?.id.clone();
+            let list = notes(&c, &me).await?;
+            let (newest, core) = (list.first().map_or(0, |n| n.created_at), c.clone());
+            cx.later(async move { q!(core, "UPDATE notifications SET seen = 1 WHERE user_id = ? AND seen = 0 AND created_at <= ?", me, newest).run().await?; Ok(()) });
+            page(cx, 200, Meta { title: "Notifications", ..Default::default() }, pages::notifications(&list))
+        }
+        ["settings"] => settings(cx, None, None, "").await,
+
+        ["manage"] => {
+            let me = cx.me()?;
+            let list = projects_of(&c, &me.id, true).await?;
+            let ids = serde_json::to_string(&list.iter().map(|p| &p.id).collect::<Vec<_>>())?;
+            let days = fill_days(days_query(&c, "IN (SELECT value FROM json_each(?))", &ids)?.all().await?);
+            page(cx, 200, Meta { title: "Your projects", ..Default::default() }, manage::dashboard(&list, &days, me))
+        }
+        ["manage", id] => {
+            let me = cx.me()?;
+            let p = own_project(&c, id, me).await?;
+            let r = c.batch(vec![versions_query(&c, &p.id, true)?, shots_query(&c, &p.id)?, tags_query(&c, &[&p.id])?, days_query(&c, "= ?", &p.id)?, members_query(&c, &p.id)?]).await?;
+            let t = tag_map(r[2].results()?).remove(&p.id).unwrap_or_default();
+            page(cx, 200, Meta { title: &format!("Edit {}", p.title), ..Default::default() }, manage::manage(manage::Manage { p: &p, versions: &r[0].results::<Version>()?, shots: &r[1].results::<Shot>()?, tags: &t, days: &fill_days(r[3].results()?), members: &r[4].results::<Member>()?, user: me, base: &c.base }))
+        }
+        ["manage", id, "versions", "new"] => { let p = own_project(&c, id, cx.me()?).await?; page(cx, 200, Meta { title: "New version", ..Default::default() }, manage::version_form(&p, None, &games(&c).await?)) }
+        ["manage", id, "versions", vid] => { let (p, v) = in_project(cx, id, vid).await?; page(cx, 200, Meta { title: &format!("{} {}", p.title, v.number), ..Default::default() }, manage::version_form(&p, Some(&v), &games(&c).await?)) }
+
+        ["moderation"] => {
+            let r = c.batch(vec![
+                q!(c, format!("SELECT {CARD}, (SELECT count(*) FROM versions v WHERE v.project_id = p.id AND v.status = 'review') AS waiting FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.status = 'review' OR (p.status = 'published' AND EXISTS (SELECT 1 FROM versions v WHERE v.project_id = p.id AND v.status = 'review')) ORDER BY p.updated_at LIMIT 100")),
+                q!(c, "SELECT r.id, r.reason, r.body, r.created_at, p.title, p.id AS project_id, u.username AS reporter FROM reports r JOIN projects p ON p.id = r.project_id JOIN users u ON u.id = r.user_id WHERE r.resolved = 0 ORDER BY r.created_at LIMIT 100"),
+            ]).await?;
+            page(cx, 200, Meta { title: "Moderation", ..Default::default() }, account::moderation(&r[0].results::<Project>()?, &r[1].results::<ReportRow>()?))
+        }
+        ["moderation", id] => {
+            let p = with_html(&c, get_project(&c, id, u).await?).await?;
+            let v = versions(&c, &p, u).await?;
+            let Some(owner) = user_row(&c, "u.id = ?", &p.owner_id)?.one::<User>().await? else { return stop(404, "The author is gone.") };
+            page(cx, 200, Meta { title: &format!("Review {}", p.title), ..Default::default() }, account::review(&p, &v, p.body_html.as_deref().unwrap_or(""), &owner, cx.me()?.role == "admin"))
+        }
+        ["dl", vid, _] => {
+            let v = get_version(&c, vid).await?;
+            let p = get_project(&c, &v.project_id, u).await?;
+            let Some(key) = v.r2_key.as_ref().filter(|_| v.public() || can_edit(&p, u)) else { return stop(404, "There's no file here.") };
+            let Some(o) = c.files()?.get(key).execute().await? else { return stop(404, "There's no file here.") };
+            if v.public() && p.public() { let (core, v, ip) = (c.clone(), v.clone(), cx.ip.clone()); cx.later(async move { count_download(&core, &v, &ip).await }) }
+            let h = Headers::new();
+            for (k, x) in [("Content-Type", if p.kind.is_jar() { "application/java-archive" } else { "application/zip" }), ("Content-Length", &o.size().to_string()), ("ETag", &o.http_etag()), ("Content-Disposition", &format!("attachment; filename=\"{}\"", v.file_name.as_deref().unwrap_or("file").replace('"', ""))), ("Cache-Control", "private, no-store"), ("Access-Control-Allow-Origin", "*")] { h.set(k, x)? }
+            Ok(Response::from_body(contents(&o)?)?.with_headers(h))
+        }
+        _ => stop(404, "The page may have moved, or the link is wrong."),
+    }
+}
+
+async fn home(cx: &Cx) -> Res<Response> {
+    let c = &cx.core;
+    let list = |order: &str, n: u8| Ok::<_, Oops>(q!(c, format!("SELECT {CARD} FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.status = 'published' {order} LIMIT {n}")));
+    let r = c.batch(vec![list("ORDER BY p.downloads DESC, p.id", 9)?, list("ORDER BY p.updated_at DESC", 7)?, list("AND p.trend > 0 ORDER BY p.trend DESC, p.downloads DESC", 4)?]).await?;
+    let (top, new, trending): (Vec<Project>, Vec<Project>, Vec<Project>) = (r[0].results()?, r[1].results()?, r[2].results()?);
+    let (known, n) = (games(c).await?, counts(c).await?);
+    let lead = top.first();
+    let ids: Vec<&str> = top.iter().chain(&trending).map(|p| &p.id[..]).collect();
+    let r = c.batch(vec![tags_query(c, &ids)?, versions_query(c, lead.map_or("", |p| &p.id), false)?]).await?;
+    let v: Vec<Version> = r[1].results()?;
+    let fresh: Vec<Project> = new.iter().filter(|p| lead.is_none_or(|l| l.id != p.id)).take(6).cloned().collect();
+    page(cx, 200, Meta { title: "Fetch", path: "/", home: true, ..Default::default() }, pages::home(pages::Home { lead, download: v.iter().find(|v| v.channel == "release" && v.file_id.is_some()).or(v.iter().find(|v| v.file_id.is_some())), fresh: &fresh, popular: top.get(1..).unwrap_or(&[]), trending: &trending, tags: &tag_map(r[0].results()?), known: &known, counts: &n, signed_in: cx.user.is_some(), base: &c.base }))
+}
+
+async fn show_project(cx: &Cx, kind: &str, slug: &str, rest: &[&str]) -> Res<Response> {
+    use project::Tab;
+    let c = &cx.core;
+    let u = cx.user.as_ref();
+    let p = get_project(c, slug, u).await?;
+    if p.kind.id() != kind || p.slug != slug { return go(p.url(), 301) }
+    let p = with_html(c, p).await?;
+    let tab = match rest { [] => Tab::About, ["versions"] => Tab::Versions, ["changes"] => Tab::Changes, ["gallery"] => Tab::Gallery, ["version", _] => Tab::One, _ => return stop(404, "The page may have moved, or the link is wrong.") };
+    let me = u.map_or("", |u| &u.id);
+    let about = tab == Tab::About;
+    let other = |w: &str, args: Vec<Arg>| Query::new(&c.db, &format!("SELECT {CARD} {w}"), args);
+    let r = c.batch(vec![
+        versions_query(c, &p.id, can_edit(&p, u))?, shots_query(c, &p.id)?, tags_query(c, &[&p.id])?, members_query(c, &p.id)?, lists_query(c, me, true, &p.id)?, q!(c, "SELECT count(*) n FROM follows WHERE user_id = ? AND project_id = ?", me, &p.id),
+        other(&format!("FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.owner_id = ? AND p.id != ? AND p.status = 'published' ORDER BY p.downloads DESC, p.updated_at DESC LIMIT {}", if about { 4 } else { 0 }), vec![(&p.owner_id).into(), (&p.id).into()])?,
+        other(&format!("FROM project_tags a JOIN project_tags b ON b.kind = 'category' AND b.value = a.value AND b.project_id != a.project_id JOIN projects p ON p.id = b.project_id JOIN users u ON u.id = p.owner_id WHERE a.project_id = ? AND a.kind = 'category' AND p.status = 'published' AND p.kind = ? AND p.owner_id != ? GROUP BY p.id ORDER BY count(*) DESC, p.downloads DESC LIMIT {}", if about { 4 } else { 0 }), vec![(&p.id).into(), p.kind.id().into(), (&p.owner_id).into()])?,
+    ]).await?;
+    #[derive(Deserialize)] struct N { n: i64 }
+    let (list, shots): (Vec<Version>, Vec<Shot>) = (r[0].results()?, r[1].results()?);
+    if tab == Tab::Gallery && shots.is_empty() { return go(p.url(), 302) }
+    let version = match rest { ["version", id] => match list.iter().find(|v| v.id == *id) { Some(v) => Some(v), None => return stop(404, "There's no version here.") }, _ => None };
+    let names: Vec<String> = version.or(list.first()).map(|v| v.depends()).unwrap_or_default().into_iter().flat_map(|d| [d.name.to_lowercase(), slugify(&d.name)]).collect();
+    let needs: Vec<Need> = if names.is_empty() { vec![] } else { q!(c, "SELECT title, slug, kind FROM projects WHERE status = 'published' AND slug IN (SELECT value FROM json_each(?))", serde_json::to_string(&names)?).all().await? };
+    let html: Vec<(String, String)> = match tab { Tab::Changes => list.iter().take(30).map(|v| (v.id.clone(), markdown::render(&v.changelog))).collect(), Tab::One => version.iter().map(|v| (v.id.clone(), markdown::render(&v.changelog))).collect(), _ => vec![] };
+    let known = games(c).await?;
+    let title = version.map_or(p.title.clone(), |v| format!("{} {}", p.title, v.number));
+    let data = p.public().then(|| json!({ "@context": "https://schema.org", "@type": "SoftwareApplication", "name": p.title, "description": p.summary, "applicationCategory": "GameApplication", "operatingSystem": "Minecraft", "url": format!("{}{}", c.base, p.url()), "author": { "@type": "Person", "name": p.owner }, "offers": { "@type": "Offer", "price": 0, "priceCurrency": "USD" }, "dateModified": iso(p.updated_at) }).to_string());
+    page(cx, 200, Meta { title: &title, about: &p.summary, path: &p.url(), image: p.icon_key.as_ref().map(|k| format!("/{k}")), hidden: !p.public(), current: p.kind.id(), feed: Some(format!("{}/feed.xml", p.url())), data, ..Default::default() }, project::page(project::Page {
+        p: &p, versions: &list, shots: &shots, tags: &tag_map(r[2].results()?).remove(&p.id).unwrap_or_default(), known: &known, user: u, following: r[5].results::<N>()?.first().is_some_and(|n| n.n > 0), tab, version, lists: &r[4].results::<Collection>()?, more: &r[6].results::<Project>()?, alike: &r[7].results::<Project>()?, members: &r[3].results::<Member>()?, needs: &needs, notes: &html,
+    }))
+}
+
+fn mode(s: &str) -> Auth { match s { "signup" => Auth::Signup, "recover" => Auth::Recover, _ => Auth::Login } }
+fn auth_page(cx: &Cx, m: Auth, name: &str, error: &str, status: u16) -> Res<Response> { page(cx, status, Meta { title: m.title(), hidden: true, error, turnstile: !cx.core.local(), ..Default::default() }, account::auth(m, cx.query.get("next"), name, &cx.look().sitekey)) }
+
+async fn settings(cx: &Cx, new_key: Option<&str>, setup: Option<&str>, said: &str) -> Res<Response> {
+    let c = &cx.core;
+    let u = cx.me()?;
+    let here = sha256(&cx.cookie(cx.session_cookie()));
+    let r = c.batch(vec![
+        q!(c, "SELECT id, name, hint, scopes, created_at, last_used_at, expires_at FROM tokens WHERE user_id = ? ORDER BY created_at DESC", &u.id), q!(c, "SELECT id, name, created_at FROM oauth_grants WHERE user_id = ? ORDER BY created_at DESC", &u.id),
+        q!(c, "SELECT id, agent, created_at, (id_hash = ?) AS here FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY here DESC, created_at DESC LIMIT 20", here, &u.id, now()), q!(c, format!("SELECT {CARD} FROM project_members m JOIN projects p ON p.id = m.project_id JOIN users u ON u.id = p.owner_id WHERE m.user_id = ? AND m.accepted = 0"), &u.id),
+    ]).await?;
+    let mut error = said.to_string();
+    let offers = if u.modrinth_user.is_none() { None } else {
+        let mine: Vec<String> = projects_of(c, &u.id, true).await?.into_iter().map(|p| p.title.to_lowercase()).collect();
+        Some(match remote::list_modrinth(u).await { Ok(l) => l.into_iter().map(|(p, kind)| Offer { here: mine.contains(&cut(&p.title, 64).to_lowercase()), id: p.id, title: p.title, kind }).collect(), Err(Oops::Said(f)) => { error = f.msg; vec![] } Err(e) => return Err(e) })
+    };
+    page(cx, if error.is_empty() { 200 } else { 400 }, Meta { title: "Settings", error: &error, ..Default::default() }, account::settings(account::Settings { user: u, keys: &r[0].results::<Key>()?, apps: &r[1].results::<App>()?, sessions: &r[2].results::<Session>()?, new_key, code: &remote::modrinth_code(c, u).await?, modrinth: offers.as_deref(), setup, invites: &r[3].results::<Project>()? }))
+}
+
+async fn in_project(cx: &Cx, id: &str, vid: &str) -> Res<(Project, Version)> { let r = own_version(&cx.core, vid, cx.me()?).await?; if r.0.id == id { Ok(r) } else { stop(404, "There's no version here.") } }
+
+// ---------------------------------------------------------------- changes
+
+async fn put(cx: &Cx, req: &mut Request, seg: &[&str]) -> Res<Response> {
+    let (c, u) = (&cx.core, cx.me()?);
+    match seg {
+        ["settings", "avatar"] => set_avatar(c, u, body_bytes(cx, req).await?).await?,
+        ["manage", id, "icon"] => { let p = own_project(c, id, u).await?; set_icon(c, &p, body_bytes(cx, req).await?, Via::Web).await? }
+        ["manage", id, "gallery"] => { let p = own_project(c, id, u).await?; add_shot(c, &p, body_bytes(cx, req).await?, cx.query.get("title"), Via::Web).await? }
+        ["manage", id, "versions", vid, "file"] => {
+            let (p, v) = in_project(cx, id, vid).await?;
+            let r = api::upload(cx, req, &p, &v, cx.query.get("name")).await?;
+            return api::json(200, &json!({ "ok": true, "check": r.verdict, "detected": r.detected }));
+        }
+        _ => return stop(404, "There's nothing here."),
+    }
+    api::json(200, &json!({ "ok": true }))
+}
+
+async fn try_auth(cx: &mut Cx, m: Auth, f: &Params) -> Res<Response> {
+    let c = cx.core.clone();
+    let name = f.get("username").trim().to_string();
+    let next = input::next(cx.query.get("next")).to_string();
+    if !c.limit("RL_AUTH", &cx.ip).await? { return stop(429, "Too many tries. Wait a minute, then try again.") }
+    human(&c, f.get("cf-turnstile-response"), m.id(), &cx.ip).await?;
+    let ua = cx.header("User-Agent");
+    let (id, code) = match m {
+        Auth::Login => match log_in(&c, &name, f.get("password")).await? {
+            LogIn::In(id) => { cx.set_session(&start_session(&c, &id, &ua).await?, SESSION_DAYS); return go(next, 303) }
+            LogIn::NeedsCode(t) => return page(cx, 200, Meta { title: "Enter your code", hidden: true, ..Default::default() }, account::second_step(&t, &next)),
+        },
+        Auth::Signup => sign_up(&c, &name, f.get("password")).await?,
+        Auth::Recover => recover(&c, &name, f.get("code"), f.get("password")).await?,
+    };
+    cx.set_session(&start_session(&c, &id, &ua).await?, SESSION_DAYS);
+    cx.user = user_by_id(&c, &id).await?;
+    page(cx, 200, Meta { title: "Save your recovery code", hidden: true, ..Default::default() }, account::recovery(&code, &next))
+}
+
+/// Confirms it's really them before something that can't be undone.
+async fn sure(cx: &Cx, password: &str) -> Res<()> {
+    let c = &cx.core;
+    if !c.limit("RL_AUTH", &cx.ip).await? { return stop(429, "Too many tries. Wait a minute, then try again.") }
+    let h: Option<String> = q!(c, "SELECT password_hash FROM users WHERE id = ?", &cx.me()?.id).value("password_hash").await?;
+    if matches(c, password, h.as_deref()).await? { Ok(()) } else { stop(403, "That isn't your current password.") }
+}
+
+fn version_form(f: &Params) -> VersionPatch { VersionPatch { number: Some(f.get("number").trim().into()), channel: Some(f.get("channel").into()), changelog: Some(f.text("changelog")), loaders: Some(f.all("loaders")), game_versions: Some(f.all("game_versions")) } }
+
+async fn post(cx: &mut Cx, seg: &[&str], f: &Params) -> Res<Response> {
+    let c = cx.core.clone();
+    match seg {
+        [m @ ("login" | "signup" | "recover")] => {
+            let m = mode(m);
+            return match try_auth(cx, m, f).await { Err(Oops::Said(e)) => auth_page(cx, m, f.get("username").trim(), &e.msg, e.status), r => r };
+        }
+        ["login", "code"] => {
+            if !c.limit("RL_AUTH", &cx.ip).await? { return stop(429, "Too many tries. Wait a minute, then try again.") }
+            let next = input::next(cx.query.get("next")).to_string();
+            return match log_in_code(&c, f.get("ticket"), f.get("code")).await {
+                Ok(id) => { cx.set_session(&start_session(&c, &id, &cx.header("User-Agent")).await?, SESSION_DAYS); go(next, 303) }
+                Err(Oops::Said(e)) => page(cx, e.status, Meta { title: "Enter your code", hidden: true, error: &e.msg, ..Default::default() }, account::second_step(f.get("ticket"), &next)),
+                Err(e) => Err(e),
+            };
+        }
+        _ => {}
+    }
+    let user = cx.me()?.clone();
+    let u = &user;
+    let own = |id: &str| { let (c, id, u) = (c.clone(), id.to_string(), user.clone()); async move { own_project(&c, &id, &u).await } };
+    let at = |p: &Project, m: &str| done(format!("/manage/{}?m={m}", p.id));
+    match seg {
+        ["logout"] => {
+            q!(c, "DELETE FROM sessions WHERE id_hash = ?", sha256(&cx.cookie(cx.session_cookie()))).run().await?;
+            cx.set_session("", 0);
+            let r = go("/", 303)?;
+            r.headers().set("Clear-Site-Data", "\"cache\"")?; // so the back button doesn't show their pages to the next person
+            Ok(r)
+        }
+        ["authorize"] => {
+            let a = oauth::ask(&c, f.get("handle")).await?;
+            if f.get("choice") != "allow" { return go(a.back(&c.base, "error", "access_denied"), 303) }
+            let code = oauth::allow(&c, &a, &u.id).await?;
+            go(a.back(&c.base, "code", &code), 303)
+        }
+
+        [k, slug, "follow"] if Kind::parse(k).is_some() => {
+            let (p, on) = (get_project(&c, slug, Some(u)).await?, f.get("on") == "1");
+            set_follow(&c, u, &p, on).await?;
+            if cx.wants_json() { api::json(200, &json!({ "following": on })) } else { done(p.url()) }
+        }
+        [k, slug, "report"] if Kind::parse(k).is_some() => {
+            let p = get_project(&c, slug, Some(u)).await?;
+            let body = f.get("body").trim();
+            if body.chars().count() < 10 { return stop(400, "Say a bit more about what's wrong.") }
+            if q!(c, "SELECT count(*) n FROM reports WHERE user_id = ? AND created_at > ?", &u.id, now() - DAY).count().await? >= 10 { return stop(429, "You've sent 10 reports today. Try again tomorrow.") }
+            let why = REPORTS.iter().map(|r| r.0).find(|r| *r == f.get("reason")).unwrap_or("other");
+            q!(c, "INSERT INTO reports (id, project_id, user_id, reason, body, created_at) VALUES (?,?,?,?,?,?)", new_id(), &p.id, &u.id, why, cut(body, 1000), now()).run().await?;
+            done(format!("{}?m=reported", p.url()))
+        }
+        ["new"] => {
+            let Some(kind) = Kind::parse(f.get("type")) else { return stop(400, "Say what it is.") };
+            let s = |k| Some(f.get(k).to_string());
+            let p = create_project(&c, u, NewProject { r#type: kind, slug: None, page: ProjectPatch { title: s("title"), summary: s("summary"), ai: s("ai"), ai_note: s("ai_note"), ..Default::default() } }, Via::Web).await?;
+            at(&p, "created")
+        }
+        ["ai-answer"] => {
+            if !AI.iter().any(|a| a.0 == f.get("ai")) { return stop(400, "Pick one of the answers.") }
+            q!(c, "UPDATE projects SET ai = ?, ai_stated = 1 WHERE owner_id = ? AND ai_stated = 0", f.get("ai"), &u.id).run().await?;
+            done("/manage?m=saved".into())
+        }
+        ["import"] => {
+            let Some(kind) = Kind::parse(f.get("type")) else { return stop(400, "Say what it is.") };
+            if !AI.iter().any(|a| a.0 == f.get("ai")) { return stop(400, "Say if AI was used.") }
+            remote::queue_import(&c, u, f.get("repo"), kind, f.get("ai")).await?;
+            let core = c.clone();
+            cx.later(async move { remote::run_imports(&core, 1).await });
+            done("/import?m=queued".into())
+        }
+
+        ["lists"] => done(format!("/list/{}", new_list(&c, u, f.get("name"), f.get("about"), f.get("public") == "1").await?)),
+        ["save", pid] => {
+            let p = get_project(&c, pid, Some(u)).await?;
+            let want = f.all("list");
+            for l in lists_query(&c, &u.id, true, &p.id)?.all::<Collection>().await? { if want.contains(&l.id) != (l.holds == 1) { put_in_list(&c, &l, &p, want.contains(&l.id)).await? } }
+            if !f.get("name").trim().is_empty() { let id = new_list(&c, u, f.get("name"), "", true).await?; put_in_list(&c, &get_list(&c, &id, Some(u)).await?, &p, true).await? }
+            done(format!("{}?m=listed", p.url()))
+        }
+        ["list", id, rest @ ..] => {
+            let l = own_list(&c, id, u).await?;
+            match rest {
+                [] => { q!(c, "UPDATE collections SET name = ?, about = ?, public = ?, updated_at = ? WHERE id = ?", input::list_name(f.get("name"))?, cut(f.get("about").trim(), 300), f.get("public") == "1", now(), &l.id).run().await?; done(format!("/list/{id}?m=saved")) }
+                ["delete"] => { q!(c, "DELETE FROM collections WHERE id = ?", &l.id).run().await?; done("/lists?m=deleted".into()) }
+                ["remove"] => { q!(c, "DELETE FROM collection_items WHERE collection_id = ? AND project_id = ?", &l.id, f.get("project")).run().await?; done(format!("/list/{id}")) }
+                _ => stop(404, "There's nothing here."),
+            }
+        }
+
+        ["manage", id] => {
+            let p = own(id).await?;
+            let s = |k: &str| Some(f.text(k));
+            let link = |k: &str| f.get(k).to_string();
+            update_project(&c, &p, ProjectPatch { title: s("title"), summary: s("summary"), body: s("body"), categories: Some(f.all("categories")), ai: Some(f.get("ai").to_string()).filter(|a| !a.is_empty()), ai_note: s("ai_note"), license: s("license"), links: Some(Links { source: link("link_source"), issues: link("link_issues"), wiki: link("link_wiki"), discord: link("link_discord") }) }, Via::Web).await?;
+            at(&p, "saved")
+        }
+        ["manage", id, "join"] => { let yes = f.get("do") == "accept"; answer_invite(&c, id, u, yes).await?; done(if yes { format!("/manage/{id}?m=joined") } else { "/settings?m=done".into() }) }
+        ["manage", id, "pending"] => {
+            let (p, apply) = (own(id).await?, f.get("do") == "apply");
+            // The AI may have changed its suggestion after this page was opened.
+            if apply && f.text("seen") != p.pending.as_deref().unwrap_or("").replace("\r\n", "\n") { return stop(409, "The suggestion changed since you opened this page. Reload it and look again.") }
+            resolve_pending(&c, &p, apply).await?;
+            at(&p, if apply { "saved" } else { "discarded" })
+        }
+        ["manage", id, "publish"] => { let p = own(id).await?; let r = submit_project(&c, u, &p).await?; at(&p, r) }
+        ["manage", id, "withdraw"] => { let p = own(id).await?; withdraw(&c, &p).await?; at(&p, "withdrawn") }
+        ["manage", id, "delete"] => { let p = own(id).await?; owner_only(&p, u)?; if f.get("confirm").trim() != p.slug { return stop(400, format!("Type {} to delete the project.", p.slug)) } delete_project(&c, &p).await?; done("/manage?m=deleted".into()) }
+        ["manage", id, "members"] => { let p = own(id).await?; invite(&c, &p, u, f.get("username")).await?; at(&p, "invited") }
+        ["manage", id, "members", "remove"] => { let p = own(id).await?; let who = f.get("user"); remove_member(&c, &p, u, who).await?; if who == u.id { done("/manage?m=done".into()) } else { at(&p, "left") } }
+        ["manage", id, "members", "owner"] => { let p = own(id).await?; hand_over(&c, &p, u, f.get("user")).await?; at(&p, "handed") }
+        ["manage", id, "gallery", gid, "delete"] => {
+            let p = own(id).await?;
+            let key: Option<String> = q!(c, "DELETE FROM gallery WHERE id = ? AND project_id = ? RETURNING r2_key", gid, &p.id).value("r2_key").await?;
+            if let Some(k) = key { c.files()?.delete(k).await? }
+            at(&p, "deleted")
+        }
+        ["manage", id, "versions", "new"] => {
+            let p = own(id).await?;
+            let v = create_version(&c, &p, version_form(f), Via::Web).await?;
+            let url = format!("/manage/{}/versions/{}", p.id, v.id);
+            if cx.wants_json() { api::json(200, &json!({ "url": url })) } else { done(url) }
+        }
+        ["manage", id, "versions", vid] => { let (p, v) = in_project(cx, id, vid).await?; update_version(&c, &p, &v, version_form(f), Via::Web).await?; done(format!("/manage/{}/versions/{}?m=saved", p.id, v.id)) }
+        ["manage", id, "versions", vid, "publish"] => { let (p, v) = in_project(cx, id, vid).await?; let r = submit_version(&c, u, &p, &v).await?; at(&p, r) }
+        ["manage", id, "versions", vid, "delete"] => { let (p, v) = in_project(cx, id, vid).await?; delete_version(&c, &p, &v).await?; at(&p, "deleted") }
+
+        ["settings", "profile"] => { q!(c, "UPDATE users SET bio = ? WHERE id = ?", cut(f.get("bio").trim(), 160), &u.id).run().await?; done("/settings?m=saved".into()) }
+        ["settings", "tokens"] => { let key = new_key(&c, &u.id, f.get("name"), &f.all("scope"), f.get("days").parse().unwrap_or(0)).await?; settings(cx, Some(&key), None, "").await }
+        ["settings", "tokens", "delete"] => { q!(c, "DELETE FROM tokens WHERE id = ? AND user_id = ?", f.get("id"), &u.id).run().await?; done("/settings?m=deleted#keys".into()) }
+        ["settings", "apps", "revoke"] => { q!(c, "DELETE FROM oauth_grants WHERE id = ? AND user_id = ?", f.get("id"), &u.id).run().await?; done("/settings?m=revoked#apps".into()) }
+        ["settings", "sessions", "end"] => { q!(c, "DELETE FROM sessions WHERE id = ? AND user_id = ?", f.get("id"), &u.id).run().await?; done("/settings?m=done#security".into()) }
+        ["settings", "modrinth"] => { remote::link_modrinth(&c, u, f.get("name").trim()).await?; done("/settings?m=linked#modrinth".into()) }
+        ["settings", "modrinth", "import"] => { if !AI.iter().any(|a| a.0 == f.get("ai")) { return stop(400, "Say how AI was used first.") } let p = remote::import_modrinth(&c, u, f.get("id"), f.get("ai")).await?; at(&p, "imported") }
+        ["settings", "totp"] => {
+            if u.totp_on == 1 { return stop(400, "Two-step login is already on.") }
+            let s = fetch_core::totp::new_secret();
+            q!(c, "UPDATE users SET totp = ?, totp_last = 0 WHERE id = ? AND totp_on = 0", &s, &u.id).run().await?;
+            settings(cx, None, Some(&s), "").await
+        }
+        ["settings", "totp", "on"] => {
+            if !use_code(&c, &u.id, f.get("code")).await? { return stop(400, "That code isn't right. Wait for the next one and try again.") }
+            q!(c, "UPDATE users SET totp_on = 1 WHERE id = ? AND totp IS NOT NULL", &u.id).run().await?;
+            done("/settings?m=totp#security".into())
+        }
+        ["settings", "totp", "off"] => { sure(cx, f.get("password")).await?; q!(c, "UPDATE users SET totp = NULL, totp_on = 0 WHERE id = ?", &u.id).run().await?; done("/settings?m=nototp#security".into()) }
+        ["settings", "password"] => { sure(cx, f.get("old")).await?; change_password(&c, &u.id, f.get("password")).await?; cx.set_session(&start_session(&c, &u.id, &cx.header("User-Agent")).await?, SESSION_DAYS); done("/settings?m=password".into()) }
+        ["settings", "delete"] => {
+            sure(cx, f.get("password")).await?;
+            for p in projects_of(&c, &u.id, true).await? { if p.owner_id == u.id { delete_project(&c, &p).await? } }
+            q!(c, "DELETE FROM users WHERE id = ?", &u.id).run().await?;
+            if let Some(k) = u.avatar_key.as_ref().filter(|k| k.starts_with("media/")) { c.files()?.delete(k).await? }
+            cx.set_session("", 0);
+            done("/?m=deleted".into())
+        }
+
+        ["moderation", rest @ ..] if u.is_mod() => match rest {
+            ["reports", id] => { q!(c, "UPDATE reports SET resolved = 1 WHERE id = ?", id).run().await?; done("/moderation?m=done".into()) }
+            ["users", id] if u.role == "admin" => {
+                let set = match f.get("do") { "trust" => "trusted = 1", "untrust" => "trusted = 0", "ban" => "banned = 1, trusted = 0", "unban" => "banned = 0", _ => return stop(400, "Pick what to do.") };
+                q!(c, format!("UPDATE users SET {set} WHERE id = ? AND role = 'user'"), id).run().await?;
+                if f.get("do") == "ban" { c.batch(vec![q!(c, "DELETE FROM sessions WHERE user_id = ?", id), q!(c, "UPDATE projects SET status = 'rejected', review_note = 'The account is suspended.' WHERE owner_id = ? AND status IN ('published','review')", id)]).await?; }
+                done("/moderation?m=done".into())
+            }
+            [id] => {
+                let p = get_project(&c, id, Some(u)).await?;
+                if f.get("do") == "takedown" { take_down(&c, &p, f.get("note")).await?; return done("/moderation?m=done".into()) }
+                let waiting: Vec<String> = versions(&c, &p, Some(u)).await?.into_iter().filter(|v| v.status == "review").map(|v| v.sha512.unwrap_or_default()).collect();
+                if waiting.join(",") != f.get("seen") { return stop(409, "The files changed since you opened this page. Reload it and look again.") }
+                if p.status != "review" && waiting.is_empty() { return stop(409, "This isn't waiting for review anymore.") }
+                review(&c, &p, f.get("do") == "approve", f.get("note")).await?;
+                done("/moderation?m=done".into())
+            }
+            _ => stop(404, "There's nothing here."),
+        },
+        _ => stop(404, "There's nothing here."),
+    }
+}

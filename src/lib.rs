@@ -1,0 +1,27 @@
+//! Fetch, as a Cloudflare Worker. The parts that don't need Cloudflare are in core/.
+mod api;
+mod auth;
+mod core;
+mod heavy;
+mod mcp;
+mod oauth;
+mod projects;
+mod remote;
+mod web;
+
+use crate::core::{Core, Oops};
+pub use heavy::Heavy;
+use worker::*;
+
+#[event(fetch)]
+async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> { web::serve(req, env, ctx).await }
+
+#[event(scheduled)]
+async fn scheduled(e: ScheduledEvent, env: Env, _: ScheduleContext) {
+    let log = |what: &str, r: core::Res<()>| if let Err(e) = r { console_error!("{what}: {e:?}") };
+    let c = match Core::new(env) { Ok(c) => c, Err(Oops::Bug(m)) => return console_error!("timer: {m}"), Err(_) => return };
+    if e.cron() == "17 3 * * *" { return log("nightly", projects::nightly(&c).await) }
+    log("imports", remote::run_imports(&c, 3).await);
+    log("trends", projects::trends(&c).await);
+    log("hashes", projects::missing_hashes(&c).await);
+}

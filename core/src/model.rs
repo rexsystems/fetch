@@ -1,0 +1,126 @@
+//! What comes out of the database.
+use crate::catalog::Kind;
+use crate::scan::{Dependency, Finding};
+use crate::util::{enc, json_list};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct User {
+    pub id: String, pub username: String, #[serde(default)] pub bio: String, pub avatar_key: Option<String>, pub role: String, pub trusted: i64, pub banned: i64,
+    pub modrinth_user: Option<String>, pub created_at: i64, #[serde(default)] pub totp_on: i64, #[serde(default)] pub unseen: i64,
+}
+impl User { pub fn is_mod(&self) -> bool { self.role != "user" } }
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Project {
+    pub id: String, pub slug: String, pub owner_id: String, pub kind: Kind, pub title: String, pub summary: String, #[serde(default)] pub body: String, #[serde(default)] pub body_html: Option<String>,
+    pub icon_key: Option<String>, pub ai: String, pub ai_stated: i64, #[serde(default)] pub ai_note: String, pub license: String, #[serde(default)] pub links: String, pub status: String,
+    #[serde(default)] pub review_note: String, #[serde(default)] pub pending: Option<String>, #[serde(default)] pub created_via: String, pub downloads: i64, pub follows: i64,
+    pub created_at: i64, pub updated_at: i64, pub published_at: Option<i64>, pub owner: String,
+    /// 1 when the person asking may edit it: the owner, or a member who accepted.
+    #[serde(default)] pub mine: i64, #[serde(default)] pub waiting: i64,
+}
+impl Project {
+    pub fn url(&self) -> String { format!("/{}/{}", self.kind.id(), self.slug) }
+    pub fn public(&self) -> bool { self.status == "published" }
+    pub fn open(&self) -> bool { self.status == "draft" || self.status == "rejected" }
+    pub fn links(&self) -> Links { serde_json::from_str(&self.links).unwrap_or_default() }
+    pub fn pending(&self) -> Option<ProjectPatch> { serde_json::from_str(self.pending.as_deref()?).ok() }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Links {
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub source: String, #[serde(default, skip_serializing_if = "String::is_empty")] pub issues: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub wiki: String, #[serde(default, skip_serializing_if = "String::is_empty")] pub discord: String,
+}
+impl Links {
+    pub fn all(&self) -> [(&'static str, &'static str, &'static str, &str); 4] {
+        [("source", "code", "Source code", &self.source), ("issues", "bug", "Report a bug", &self.issues), ("wiki", "book", "Wiki", &self.wiki), ("discord", "chat", "Discord", &self.discord)]
+    }
+}
+
+/// A change to a project. Fields that are left out stay as they are.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProjectPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub summary: Option<String>,
+    #[serde(default, alias = "description", skip_serializing_if = "Option::is_none")] pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub categories: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub links: Option<Links>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub ai: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub ai_note: Option<String>,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct NewProject { pub r#type: Kind, #[serde(default)] pub slug: Option<String>, #[serde(flatten)] pub page: ProjectPatch }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VersionPatch {
+    #[serde(default)] pub number: Option<String>, #[serde(default)] pub channel: Option<String>, #[serde(default)] pub changelog: Option<String>,
+    #[serde(default)] pub loaders: Option<Vec<String>>, #[serde(default)] pub game_versions: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Version {
+    pub id: String, pub project_id: String, pub number: String, pub channel: String, #[serde(default)] pub changelog: String, pub loaders: String, pub game_versions: String, #[serde(default)] pub depends: String,
+    pub status: String, pub downloads: i64, pub created_at: i64, pub published_at: Option<i64>, pub file_id: Option<String>, pub file_name: Option<String>, pub file_size: Option<i64>,
+    pub sha512: Option<String>, pub sha1: Option<String>, pub r2_key: Option<String>, pub scan: Option<String>, pub scan_report: Option<String>,
+}
+impl Version {
+    pub fn loaders(&self) -> Vec<String> { json_list(&self.loaders) }
+    pub fn games(&self) -> Vec<String> { json_list(&self.game_versions) }
+    pub fn depends(&self) -> Vec<Dependency> { serde_json::from_str(&self.depends).unwrap_or_default() }
+    pub fn findings(&self) -> Vec<Finding> { self.scan_report.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default() }
+    pub fn dl(&self) -> String { format!("/dl/{}/{}", self.id, enc(self.file_name.as_deref().unwrap_or("file"))) }
+    pub fn open(&self) -> bool { self.status == "draft" || self.status == "rejected" }
+    pub fn public(&self) -> bool { self.status == "published" }
+    pub fn when(&self) -> i64 { self.published_at.unwrap_or(self.created_at) }
+    pub fn blocked(&self) -> bool { self.scan.as_deref() == Some("blocked") }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Tags { pub category: Vec<String>, pub loader: Vec<String>, pub game: Vec<String> }
+pub type TagMap = HashMap<String, Tags>;
+#[derive(Debug, Deserialize)]
+pub struct TagRow { pub project_id: String, pub kind: String, pub value: String }
+pub fn tag_map(rows: Vec<TagRow>) -> TagMap {
+    let mut m = TagMap::new();
+    for r in rows {
+        let t = m.entry(r.project_id).or_default();
+        match r.kind.as_str() { "category" => &mut t.category, "loader" => &mut t.loader, _ => &mut t.game }.push(r.value);
+    }
+    m
+}
+
+#[derive(Debug, Clone, Deserialize)] pub struct Shot { pub id: String, pub r2_key: String, pub title: String }
+#[derive(Debug, Clone, Deserialize)] pub struct Member { pub user_id: String, pub username: String, pub avatar_key: Option<String>, pub accepted: i64 }
+#[derive(Debug, Clone, Deserialize)] pub struct Note { pub kind: String, pub title: String, pub body: String, pub url: String, pub seen: i64, pub created_at: i64 }
+#[derive(Debug, Clone, Deserialize)] pub struct Collection { pub id: String, pub owner_id: String, pub owner: String, pub name: String, pub about: String, pub public: i64, pub items: i64, #[serde(default)] pub holds: i64 }
+#[derive(Debug, Clone, Deserialize)] pub struct Job { pub id: String, pub user_id: String, pub repo: String, pub kind: Kind, pub ai: Option<String>, pub categories: String, pub publish: i64, pub status: String, pub note: String, pub tries: i64, pub project_id: Option<String> }
+#[derive(Debug, Clone, Deserialize)] pub struct Key { pub id: String, pub name: String, pub hint: String, pub scopes: String, pub created_at: i64, pub last_used_at: Option<i64>, pub expires_at: Option<i64> }
+#[derive(Debug, Clone, Deserialize)] pub struct App { pub id: String, pub name: String, pub created_at: i64 }
+#[derive(Debug, Clone, Deserialize)] pub struct Session { pub id: String, pub agent: String, pub created_at: i64, pub here: i64 }
+#[derive(Debug, Clone, Deserialize)] pub struct ReportRow { pub id: String, pub reason: String, pub body: String, pub created_at: i64, pub title: String, pub project_id: String, pub reporter: String }
+#[derive(Debug, Clone, Deserialize)] pub struct Day { pub day: i64, pub downloads: i64 }
+#[derive(Debug, Clone, Deserialize)] pub struct Counted { pub kind: Kind, pub value: String, pub n: i64 }
+#[derive(Debug, Clone, Deserialize)] pub struct Need { pub title: String, pub slug: String, pub kind: Kind }
+pub struct Offer { pub id: String, pub title: String, pub kind: Kind, pub here: bool }
+
+/// What someone is looking for. The same words work on the site, in the API and through the MCP server.
+#[derive(Debug, Clone, Default)]
+pub struct Search { pub q: String, pub kind: Option<Kind>, pub categories: Vec<String>, pub loaders: Vec<String>, pub games: Vec<String>, pub license: String, pub ai: String, pub sort: String, pub page: i64, pub limit: i64 }
+pub struct Hits { pub list: Vec<Project>, pub total: i64, pub page: i64, pub pages: i64 }
+
+/// Key and value pairs in the order they came, from a query or a form.
+#[derive(Debug, Clone, Default)]
+pub struct Params(pub Vec<(String, String)>);
+impl Params {
+    pub fn parse(s: &str) -> Params { Params(s.split('&').filter(|p| !p.is_empty()).map(|p| { let (k, v) = p.split_once('=').unwrap_or((p, "")); (crate::util::dec(k), crate::util::dec(v)) }).collect()) }
+    pub fn get(&self, k: &str) -> &str { self.0.iter().find(|p| p.0 == k).map_or("", |p| &p.1) }
+    pub fn has(&self, k: &str) -> bool { self.0.iter().any(|p| p.0 == k) }
+    /// Every value of a key. "a,b" counts as two.
+    pub fn all(&self, k: &str) -> Vec<String> { self.0.iter().filter(|p| p.0 == k).flat_map(|p| p.1.split(',')).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect() }
+    pub fn text(&self, k: &str) -> String { self.get(k).replace("\r\n", "\n") }
+}
+pub type Labels = BTreeMap<String, String>;

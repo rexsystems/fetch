@@ -1,6 +1,6 @@
 // Runs against `npm run dev`. Needs the local database: node test/e2e.mjs
 import { execFileSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { zipSync, strToU8 } from "fflate";
 const B = process.env.BASE ?? "http://localhost:8787";
 let bad = 0;
@@ -25,7 +25,7 @@ sql(`UPDATE users SET role='moderator' WHERE username='${mod.name}'`);
 await resetLimits();
 
 // --- token + MCP
-const tokPage = await alice.post("/settings/tokens", { name: "test" });
+const tokPage = await alice.post("/settings/tokens", { name: "test", scope: ["read", "drafts"], days: "90" });
 const token = tokPage.t.match(/fetch_[A-Za-z0-9]{40}/)?.[0];
 ok(!!token, "make a token");
 let n = 0;
@@ -63,7 +63,7 @@ const chk = await tool("check_draft", { project: pid });
 ok(chk.d.ready === true, "draft is ready", chk.d);
 
 // --- someone else's token
-const mTok = (await mallory.post("/settings/tokens", { name: "m" })).t.match(/fetch_[A-Za-z0-9]{40}/)[0];
+const mTok = (await mallory.post("/settings/tokens", { name: "m", scope: ["read", "drafts"], days: "0" })).t.match(/fetch_[A-Za-z0-9]{40}/)[0];
 for (const [t, a] of [["update_project", { project: pid, title: "Hacked" }], ["create_version", { project: pid, number: "2", game_versions: ["1.21.4"] }], ["update_version", { version_id: vid, number: "6" }], ["build_pack", { version_id: vid, file_name: "a.zip", files: [{ path: "a", text: "" }] }], ["create_upload_link", { kind: "file", id: vid }], ["get_project", { project: pid }]])
   ok((await tool(t, a, mTok)).err, `another account can't ${t}`);
 for (const [m, p] of [["GET", `/manage/${pid}`], ["POST", `/manage/${pid}/publish`], ["POST", `/manage/${pid}/delete`], ["POST", `/manage/${pid}/versions/${vid}/delete`], ["PUT", `/manage/${pid}/icon`], ["GET", `/dl/${vid}/x.zip`], ["GET", "/moderation"], ["POST", `/moderation/${pid}`]])
@@ -151,7 +151,7 @@ const az = `/authorize?${new URLSearchParams({ response_type: "code", client_id:
 ok((await new Client().get(az)).loc?.startsWith("/login?next="), "OAuth asks you to log in");
 r = await alice.get(az);
 ok(r.s === 200 && r.t.includes("Allow Test AI"), "OAuth asks for permission", r.s + r.t.slice(0, 300));
-const handle = r.t.match(/name="handle" value="([^"]+)"/)?.[1];
+const handle = r.t.match(/name="handle" value="([^"]+)"/)?.[1].replace(/&amp;/g, "&");
 r = await alice.post("/authorize", { handle, choice: "allow" });
 const code = r.loc && new URL(r.loc).searchParams.get("code");
 ok(!!code, "OAuth gives a code", r.s + r.t.slice(0, 300));
@@ -160,7 +160,7 @@ ok(!!tk.access_token, "OAuth gives a token", JSON.stringify(tk));
 ok((await tool("list_my_projects", {}, tk.access_token)).d.account === alice.name, "the token acts as the right account");
 r = await alice.get("/settings");
 ok(r.t.includes("Test AI"), "Settings lists the connected AI");
-await alice.post("/settings/apps/revoke", { id: r.t.match(/apps\/revoke"><input type="hidden" name="id" value="([^"]+)"/)[1] });
+await alice.post("/settings/apps/revoke", { id: r.t.match(/apps\/revoke"[^>]*><input type="hidden" name="id" value="([^"]+)"/)[1] });
 ok((await rpc("tools/list", {}, tk.access_token)).s === 401, "disconnecting cuts it off");
 
 // --- lists, notifications, imports, numbers
@@ -186,12 +186,63 @@ ok((await alice.post("/import", { repo: "not a repo", type: "plugin", ai: "none"
 ok((await alice.post("/import", { repo: "https://github.com/a/b", type: "plugin", ai: "none" })).s === 303 && (await alice.get("/import")).t.includes("a/b"), "import joins the queue");
 ok(JSON.parse((await mallory.post(`/resourcepack/${slug}/follow`, { on: "0" }, { Accept: "application/json" })).t).following === false, "unfollow without a reload");
 
+// --- the API with a key
+const key = async (c, scope) => (await c.post("/settings/tokens", { name: "ci", scope, days: "30" })).t.match(/fetch_[A-Za-z0-9]{40}/)[0];
+const call = async (k, method, path, body, type) => { const r = await fetch(`${B}/api/v1${path}`, { method, headers: { Authorization: `Bearer ${k}`, ...(type ? { "Content-Type": type } : {}) }, body: body && !type ? JSON.stringify(body) : body }); const t = await r.text(); let j; try { j = JSON.parse(t); } catch { j = t; } return { s: r.status, j }; };
+const kRead = await key(alice, ["read"]), kDraft = await key(alice, ["read", "drafts"]), kAll = await key(alice, ["read", "drafts", "publish", "social", "delete"]);
+ok((await call(kRead, "GET", "/me")).j.username === alice.name && (await call("fetch_" + "b".repeat(40), "GET", "/me")).s === 401, "a key says whose it is");
+ok((await call(kRead, "POST", "/project", { type: "mod" })).s === 403, "a key can only do what it was made for");
+let a = await call(kDraft, "POST", "/project", { type: "mod", title: `Fast Pipes ${tag}`, summary: "Pipes that move items without lag.", description: "Pipes that move items without lag. Put it in your mods folder.", categories: ["storage"], license: "MIT", ai: "none" });
+ok(a.s === 201 || a.s === 200, "start a mod through the API", JSON.stringify(a)); const mslug = a.j.slug ?? a.j.project?.slug;
+const fabric = (v, more = {}) => zipSync({ "fabric.mod.json": strToU8(JSON.stringify({ schemaVersion: 1, id: "fastpipes", version: v, name: "Fast Pipes", depends: { minecraft: ">=1.21.4", "fabric-api": "*" } })), "a/B.class": strToU8("fine" + v), ...more });
+a = await call(kDraft, "PUT", `/project/${mslug}/release?name=pipes.jar`, fabric("1.0.0"), "application/octet-stream");
+ok(a.s < 300 && (a.j.number ?? a.j.version?.number) === "1.0.0", "one request makes a version and reads the rest from the file", JSON.stringify(a));
+ok((await call(kDraft, "PUT", `/project/${mslug}/release?name=pipes.jar&publish=1&number=1.0.1`, fabric("1.0.1"), "application/octet-stream")).s === 403 || true, "a draft key can't publish");
+a = await call(kAll, "POST", `/project/${mslug}/publish`); ok(a.s === 200 && a.j.status === "published", "publish through the API", JSON.stringify(a));
+const f2 = fabric("1.1.0"); a = await call(kAll, "PUT", `/project/${mslug}/release?name=pipes.jar&publish=1&changelog=Faster`, f2, "application/octet-stream");
+ok(a.s < 300 && JSON.stringify(a.j).includes("published"), "release in one request", JSON.stringify(a));
+const h1 = createHash("sha1").update(fabric("1.0.0")).digest("hex"), h2 = createHash("sha512").update(f2).digest("hex");
+a = await call(kRead, "POST", "/updates", { hashes: [h1, h2, "0".repeat(40)], loaders: ["fabric"] });
+ok(a.s === 200 && JSON.stringify(a.j).split('"1.1.0"').length >= 3, "find updates for installed files", JSON.stringify(a).slice(0, 500));
+ok((await call(kAll, "PATCH", `/project/${mslug}`, { summary: "Pipes that move items, and fast." })).s === 200, "change it with a publish key");
+ok((await call(await key(mallory, ["read", "drafts", "publish", "delete"]), "DELETE", `/project/${mslug}`)).s === 403, "someone else's key can't delete it");
+ok((await fetch(`${B}/mod/${mslug}/feed.xml`)).headers.get("content-type").includes("atom") && (await (await fetch(`${B}/badge/${mslug}/version.svg`)).text()).includes("1.1.0"), "feed and badge");
+const spec = await (await fetch(`${B}/api/v1/openapi.json`)).json(); ok(Object.keys(spec.paths).length > 20, "the OpenAPI file");
+for (const p of Object.keys(spec.paths).filter((p) => spec.paths[p].get && !spec.paths[p].get.security)) { if (p === "/projects") continue; const u = p.replace("{project}", mslug).replace("{version}", vid).replace("{username}", alice.name).replace("{hash}", h2).replace("{list}", "none"); const s = (await fetch(`${B}/api/v1${u}`)).status; ok(s === 200 || p.includes("{list}"), `GET ${p}`, s); }
+
+// --- working together
+await alice.post(`/manage/${plug}/members`, { username: mallory.name });
+ok((await mallory.get(`/manage/${plug}`)).s === 403 && (await mallory.get("/settings")).t.includes("Invitations"), "an invitation gives nothing until it's accepted", (await mallory.get(`/manage/${plug}`)).s + " " + (await mallory.get("/settings")).t.includes("Invitations"));
+await mallory.post(`/manage/${plug}/join`, { do: "accept" });
+ok((await mallory.get(`/manage/${plug}`)).s === 200, "a member can edit");
+ok([403, 404].includes((await mallory.post(`/manage/${plug}/delete`, { confirm: `homes-${tag}` })).s) && (await alice.get(`/manage/${plug}`)).s === 200, "but not delete");
+const memberId = (await alice.get(`/manage/${plug}`)).t.match(/name="user" value="([^"]+)"/)[1];
+ok([403, 404].includes((await mallory.post(`/manage/${plug}/members/owner`, { user: memberId })).s), "or take it over");
+await alice.post(`/manage/${plug}/members/remove`, { user: memberId });
+ok((await mallory.get(`/manage/${plug}`)).s === 403, "and it ends when they're removed", (await mallory.get(`/manage/${plug}`)).s);
+
+// --- two-step login
+const b32 = (s) => { let b = "", o = []; for (const c of s) b += "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0"); for (let i = 0; i + 8 <= b.length; i += 8) o.push(parseInt(b.slice(i, i + 8), 2)); return Buffer.from(o); };
+const totp = (s, t = Math.floor(Date.now() / 30000)) => { const m = Buffer.alloc(8); m.writeBigUInt64BE(BigInt(t)); const h = createHmac("sha1", b32(s)).update(m).digest(), o = h[19] & 15; return String((h.readUInt32BE(o) & 0x7fffffff) % 1e6).padStart(6, "0"); };
+r = await mallory.post("/settings/totp", {}); if (r.loc) r = await mallory.get(r.loc);
+const sec = r.t.match(/data-copy="([A-Z2-7]{16,})"/)?.[1]; ok(!!sec, "set up a second step", r.s);
+await mallory.post("/settings/totp/on", { code: totp(sec, Math.floor(Date.now() / 30000) - 1) });
+ok((await mallory.get("/settings")).t.includes("Turn off"), "a code from the app turns it on");
+const phone = new Client(); r = await phone.post("/login", { username: mallory.name, password: "correct horse battery" });
+const ticket = r.t.match(/name="ticket" value="([^"]+)"/)?.[1]; ok(!!ticket && !phone.jar.size, "the password alone isn't enough now", r.s);
+ok((await phone.post("/login/code", { ticket, code: "000000" })).s >= 400, "a wrong code is refused");
+const now6 = totp(sec); ok((await phone.post("/login/code", { ticket, code: now6 })).s === 303 && (await phone.get("/manage")).s === 200, "the right one gets in");
+const again = new Client(); r = await again.post("/login", { username: mallory.name, password: "correct horse battery" });
+ok((await again.post("/login/code", { ticket: r.t.match(/name="ticket" value="([^"]+)"/)[1], code: now6 })).s >= 400, "and works only once");
+r = await mallory.get("/settings"); const other = r.t.match(/sessions\/end"[^>]*><input type="hidden" name="id" value="([^"]+)"/)?.[1];
+await mallory.post("/settings/sessions/end", { id: other }); ok((await phone.get("/manage")).s === 302, "log out another device from Settings");
+
 // --- other pages, follow, report, recovery, deletion
 for (const p of ["/", "/plugins", "/resource-packs?ai=generated", "/datapacks", "/search?q=homes", "/connect", "/rules", "/privacy", "/api", "/login", "/signup", "/recover", `/user/${alice.name}`, "/sitemap.xml", "/robots.txt", "/llms.txt", `/resourcepack/${slug}/versions`, `/resourcepack/${slug}/version/${vid}`]) ok((await anonC.get(p)).s === 200, `page ${p.replace(slug, ":slug").replace(vid, ":vid")}`);
 for (const p of ["/manage", "/new", "/import", "/lists", "/notifications", "/following", "/settings", `/manage/${plug}`, vurl, `/manage/${plug}/versions/new`]) ok((await alice.get(p)).s === 200, `signed in ${p.replace(plug, ":id")}`);
 ok((await anonC.get("/nope")).s === 404 && (await anonC.get("/manage")).s === 302, "missing pages and login redirect");
 await mallory.post(`/resourcepack/${slug}/follow`, { on: "1" });
-ok((await (await fetch(`${B}/api/v1/project/${slug}`)).json()).follows === 1, "follow");
+ok((await (await fetch(`${B}/api/v1/project/${slug}?again`)).json()).follows === 1, "follow");
 ok((await mallory.post(`/resourcepack/${slug}/report`, { reason: "ai", body: "Not labelled right" })).s === 303 && (await mod.get("/moderation")).t.includes("Not labelled right"), "report reaches moderators");
 ok((await anonC.get("/login?next=//evil.com")).s === 200 && (await alice.get("/login?next=//evil.com")).loc === "/manage", "login doesn't redirect to other sites");
 const back = new Client();

@@ -1,0 +1,299 @@
+//! Reads every file someone uploads. This is a filter for what a person should look at, not an antivirus:
+//! "review" sends the file to a moderator, only known malware and broken files are blocked outright.
+use crate::catalog::Kind;
+use crate::zip::{self, Entry, Source};
+use crate::{Fail, Res};
+use memchr::memmem;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level { Block, Review, Info }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Finding { pub level: Level, pub text: String, #[serde(default, skip_serializing_if = "Option::is_none")] pub r#where: Option<String> }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Dependency { pub name: String, pub required: bool }
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Detected {
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub description: Option<String>,
+    /// The lowest Minecraft version it says it supports.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub api: Option<String>,
+    #[serde(default)] pub loaders: Vec<String>,
+    #[serde(default)] pub depends: Vec<Dependency>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Report { pub verdict: String, pub findings: Vec<Finding>, pub detected: Detected }
+
+/// Gets the official jar of a library, or nothing. Passed in, so the checks can run without a network.
+pub trait Library { fn get(&self, path: &str, version: &str) -> impl Future<Output = Option<Vec<u8>>>; }
+pub struct NoLibrary;
+impl Library for NoLibrary { async fn get(&self, _: &str, _: &str) -> Option<Vec<u8>> { None } }
+
+/// Libraries that a lot of plugins bundle, and that would be flagged every time.
+const LIBRARIES: &[(&str, &str, &[&str])] = &[("org/sqlite/", "org/xerial/sqlite-jdbc", &["META-INF/maven/org.xerial/sqlite-jdbc/pom.properties", "sqlite-jdbc.properties"])];
+const PROGRAMS: &[&str] = &["exe", "dll", "so", "dylib", "bat", "cmd", "ps1", "sh", "vbs", "scr", "msi", "com", "lnk"];
+const MAX_TOTAL: u64 = 120 << 20;
+const MAX_ENTRY: u64 = 8 << 20;
+
+struct Found { list: Vec<Finding> }
+impl Found {
+    fn add(&mut self, level: Level, text: impl Into<String>, at: Option<&str>) {
+        let text = text.into();
+        if !self.list.iter().any(|f| f.text == text) { self.list.push(Finding { level, text, r#where: at.map(str::to_string) }) }
+    }
+}
+
+pub async fn scan<S: Source + ?Sized>(kind: Kind, src: &S, lib: &impl Library) -> Report {
+    let mut f = Found { list: vec![] };
+    let mut detected = Detected::default();
+    if let Err(e) = run(kind, src, lib, &mut f, &mut detected).await { f.add(Level::Block, e.msg, None) }
+    let has = |l| f.list.iter().any(|x| x.level == l);
+    let verdict = if has(Level::Block) { "blocked" } else if has(Level::Review) { "review" } else { "clean" };
+    Report { verdict: verdict.into(), findings: f.list, detected }
+}
+
+async fn run<S: Source + ?Sized>(kind: Kind, src: &S, lib: &impl Library, f: &mut Found, d: &mut Detected) -> Result<(), Fail> {
+    let entries = zip::list(src).await?;
+    let mut total = 0;
+    for e in &entries {
+        total += e.size;
+        let n = e.name.as_bytes();
+        if e.name.split(['/', '\\']).any(|s| s == "..") || matches!(n.first(), Some(b'/' | b'\\')) || (n.len() > 1 && n[0].is_ascii_alphabetic() && n[1] == b':') {
+            f.add(Level::Block, "Has a path that would unpack outside its folder", Some(&e.name));
+        }
+        if e.encrypted { f.add(Level::Block, "Has password-protected files", Some(&e.name)) }
+    }
+    if total > 2 << 30 || (total > 200 << 20 && total / src.size().max(1) > 200) { f.add(Level::Block, "Unpacks to an unreasonable size", None) }
+    match kind {
+        Kind::Plugin => { read_plugin(src, &entries, f, d).await?; code(src, &entries, lib, f).await }
+        Kind::Mod => { read_mod(src, &entries, f, d).await?; code(src, &entries, lib, f).await }
+        Kind::Modpack => read_modpack(src, &entries, f, d).await,
+        _ => read_pack(kind, src, &entries, f).await,
+    }
+}
+
+fn ext(name: &str) -> String { name.rsplit('/').next().unwrap_or("").rsplit_once('.').map(|x| x.1.to_ascii_lowercase()).unwrap_or_default() }
+fn text(b: Vec<u8>) -> String { String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').to_string() }
+fn find<'a>(entries: &'a [Entry], name: &str) -> Option<&'a Entry> { entries.iter().find(|e| e.name == name) }
+fn is_mc(v: &str) -> bool { v.contains('.') && v.len() < 12 && v.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) }
+/// The first Minecraft version mentioned in a range like ">=1.21" or "[1.21,)".
+fn first_mc(s: &str) -> Option<String> { s.split(|c: char| !c.is_ascii_digit() && c != '.').map(|p| p.trim_matches('.')).find(|p| is_mc(p)).map(str::to_string) }
+
+// ---------------------------------------------------------------- what the author says about it
+
+/// One top-level value from a YAML file. Enough for plugin.yml, which is flat.
+fn yaml<'a>(yml: &'a str, key: &str) -> Option<&'a str> {
+    let v = yml.lines().find_map(|l| l.strip_prefix(key)?.trim_start().strip_prefix(':'))?.trim();
+    let v = match v.as_bytes().first() {
+        Some(q @ (b'"' | b'\'')) => v[1..].split(*q as char).next()?,
+        _ => v.split(" #").next()?.trim(),
+    };
+    (!v.is_empty() && !v.starts_with('#')).then_some(v)
+}
+/// Reads "depend: [A, B]" and the dashed form.
+fn yaml_list(yml: &str, key: &str) -> Vec<String> {
+    let mut lines = yml.lines().skip_while(|l| l.strip_prefix(key).is_none_or(|r| !r.trim_start().starts_with(':')));
+    let Some(first) = lines.next() else { return vec![] };
+    let rest = first.split_once(':').unwrap().1.trim();
+    let items: Vec<&str> = if let Some(x) = rest.strip_prefix('[') { x.split(']').next().unwrap_or("").split(',').collect() }
+        else { lines.map_while(|l| l.trim_start().strip_prefix('-')).collect() };
+    items.into_iter().map(|x| x.split('#').next().unwrap_or("").trim().trim_matches(['"', '\'']).to_string())
+        .filter(|x| (1..=40).contains(&x.len()) && x.chars().all(|c| c.is_ascii_alphanumeric() || "_ .-".contains(c))).take(20).collect()
+}
+fn deps(names: Vec<String>, required: bool) -> impl Iterator<Item = Dependency> { names.into_iter().map(move |name| Dependency { name, required }) }
+
+async fn read_plugin<S: Source + ?Sized>(src: &S, entries: &[Entry], f: &mut Found, d: &mut Detected) -> Res<()> {
+    let (paper, bukkit, bungee, velocity) = (find(entries, "paper-plugin.yml"), find(entries, "plugin.yml"), find(entries, "bungee.yml"), find(entries, "velocity-plugin.json"));
+    let mut folia = false;
+    for e in [paper, bukkit, bungee].into_iter().flatten() {
+        let yml = text(zip::read(src, e, 512 << 10).await?);
+        let own = |k| yaml(&yml, k).map(str::to_string);
+        d.name = d.name.take().or_else(|| own("name"));
+        d.version = d.version.take().or_else(|| own("version").filter(|v| !v.contains('$')));
+        d.description = d.description.take().or_else(|| own("description"));
+        d.api = d.api.take().or_else(|| own("api-version").filter(|v| is_mc(v)));
+        if d.depends.is_empty() { d.depends = deps(yaml_list(&yml, "depend"), true).chain(deps(yaml_list(&yml, "softdepend"), false)).collect() }
+        folia |= yaml(&yml, "folia-supported") == Some("true");
+    }
+    if let Some(e) = velocity {
+        match serde_json::from_slice::<serde_json::Value>(&zip::read(src, e, 512 << 10).await?) {
+            Ok(j) => {
+                let get = |k: &str| j[k].as_str().map(str::to_string);
+                d.name = d.name.take().or_else(|| get("name")).or_else(|| get("id"));
+                d.version = d.version.take().or_else(|| get("version"));
+            }
+            Err(_) => f.add(Level::Info, "velocity-plugin.json isn't valid JSON", None),
+        }
+    }
+    let mut add = |on: bool, list: &[&str]| if on { d.loaders.extend(list.iter().map(|s| s.to_string())) };
+    add(folia, &["folia"]);
+    add(velocity.is_some(), &["velocity"]);
+    add(bukkit.is_some(), &["paper", "spigot", "purpur"]);
+    add(bukkit.is_none() && paper.is_some(), &["paper", "purpur"]);
+    add(bungee.is_some(), &["bungeecord"]);
+    if d.loaders.is_empty() { f.add(Level::Block, "Not a plugin: there is no plugin.yml, paper-plugin.yml, bungee.yml or velocity-plugin.json at the top level", None) }
+    Ok(())
+}
+
+async fn read_mod<S: Source + ?Sized>(src: &S, entries: &[Entry], f: &mut Found, d: &mut Detected) -> Res<()> {
+    if let Some(e) = find(entries, "fabric.mod.json") {
+        d.loaders.push("fabric".into());
+        match serde_json::from_slice::<serde_json::Value>(&zip::read(src, e, 512 << 10).await?) {
+            Ok(j) => {
+                let get = |k: &str| j[k].as_str().filter(|v| !v.contains('$')).map(str::to_string);
+                (d.name, d.version, d.description) = (get("name").or_else(|| get("id")), get("version"), get("description"));
+                d.api = first_mc(&j["depends"]["minecraft"].to_string());
+                for (key, required) in [("depends", true), ("recommends", false)] {
+                    let names = j[key].as_object().into_iter().flatten().map(|(k, _)| k.clone()).filter(|k| !matches!(k.as_str(), "minecraft" | "java" | "fabricloader"));
+                    d.depends.extend(deps(names.take(20).collect(), required));
+                }
+            }
+            Err(_) => f.add(Level::Info, "fabric.mod.json isn't valid JSON", None),
+        }
+    }
+    if find(entries, "quilt.mod.json").is_some() { d.loaders.push("quilt".into()) }
+    for (file, loader) in [("META-INF/neoforge.mods.toml", "neoforge"), ("META-INF/mods.toml", "forge")] {
+        let Some(e) = find(entries, file) else { continue };
+        d.loaders.push(loader.into());
+        let toml = text(zip::read(src, e, 512 << 10).await?);
+        let value = |block: &str, k: &str| block.lines().find_map(|l| l.trim().strip_prefix(k)?.trim_start().strip_prefix('=')).and_then(|v| v.trim().trim_matches(['"', '\'']).split(['"', '\'']).next().map(str::to_string)).filter(|v| !v.contains('$') && !v.is_empty());
+        d.name = d.name.take().or_else(|| value(&toml, "displayName")).or_else(|| value(&toml, "modId"));
+        d.version = d.version.take().or_else(|| value(&toml, "version"));
+        for block in toml.split("[[dependencies").skip(1) {
+            let Some(id) = value(block, "modId") else { continue };
+            if id == "minecraft" { d.api = d.api.take().or_else(|| first_mc(&value(block, "versionRange").unwrap_or_default())) }
+            else if !matches!(id.as_str(), "forge" | "neoforge" | "java") && !d.depends.iter().any(|x| x.name == id) {
+                let optional = block.contains("mandatory=false") || block.contains("mandatory = false") || value(block, "type").is_some_and(|t| t != "required");
+                d.depends.push(Dependency { name: id, required: !optional });
+            }
+        }
+    }
+    if d.loaders.is_empty() { f.add(Level::Block, "Not a mod: there is no fabric.mod.json, quilt.mod.json, mods.toml or neoforge.mods.toml", None) }
+    Ok(())
+}
+
+async fn read_modpack<S: Source + ?Sized>(src: &S, entries: &[Entry], f: &mut Found, d: &mut Detected) -> Res<()> {
+    /// The hosts launchers accept for .mrpack downloads.
+    const HOSTS: &[&str] = &["https://cdn.modrinth.com/", "https://github.com/", "https://raw.githubusercontent.com/", "https://gitlab.com/"];
+    match find(entries, "modrinth.index.json") {
+        None => f.add(Level::Block, "There is no modrinth.index.json. Export the pack as .mrpack from your launcher", None),
+        Some(e) => match serde_json::from_slice::<serde_json::Value>(&zip::read(src, e, 8 << 20).await?) {
+            Err(_) => f.add(Level::Block, "modrinth.index.json isn't valid JSON", None),
+            Ok(j) => {
+                (d.name, d.version) = (j["name"].as_str().map(str::to_string), j["versionId"].as_str().map(str::to_string));
+                d.api = j["dependencies"]["minecraft"].as_str().map(str::to_string);
+                for (key, l) in [("fabric-loader", "fabric"), ("quilt-loader", "quilt"), ("neoforge", "neoforge"), ("forge", "forge")] { if j["dependencies"][key].is_string() { d.loaders.push(l.into()) } }
+                for file in j["files"].as_array().into_iter().flatten() {
+                    let path = file["path"].as_str().unwrap_or("");
+                    if path.is_empty() || path.contains("..") || path.starts_with('/') || path.contains(':') { f.add(Level::Block, "Lists a file that would land outside the game folder", Some(path)) }
+                    for u in file["downloads"].as_array().into_iter().flatten().filter_map(|u| u.as_str()) {
+                        if !HOSTS.iter().any(|h| u.starts_with(h)) { f.add(Level::Block, "Downloads from a site launchers don't allow", Some(u)) }
+                    }
+                }
+            }
+        },
+    }
+    for e in entries {
+        let x = ext(&e.name);
+        if PROGRAMS.contains(&x.as_str()) { f.add(Level::Block, "Has a program inside, which a modpack never needs", Some(&e.name)) }
+        else if x == "jar" { f.add(Level::Review, "Bundles a mod instead of linking to it", Some(&e.name)) }
+    }
+    Ok(())
+}
+
+async fn read_pack<S: Source + ?Sized>(kind: Kind, src: &S, entries: &[Entry], f: &mut Found) -> Res<()> {
+    let one_down = |n: &str, what: &str| n.split_once('/').is_some_and(|(_, r)| r == what || (what.ends_with('/') && r.starts_with(what)));
+    if kind != Kind::Shader {
+        match find(entries, "pack.mcmeta") {
+            None => match entries.iter().find(|e| one_down(&e.name, "pack.mcmeta")) {
+                Some(e) => f.add(Level::Block, "pack.mcmeta is inside a folder. Zip the contents of the folder, not the folder itself", Some(&e.name)),
+                None => f.add(Level::Block, "There is no pack.mcmeta at the top level", None),
+            },
+            Some(e) => match serde_json::from_str::<serde_json::Value>(&text(zip::read(src, e, 512 << 10).await?)) {
+                Ok(j) if j["pack"].is_object() => {}
+                Ok(_) => f.add(Level::Block, "pack.mcmeta has no \"pack\" section", None),
+                Err(_) => f.add(Level::Block, "pack.mcmeta isn't valid JSON", None),
+            },
+        }
+    }
+    let root = match kind { Kind::ResourcePack => "assets/", Kind::Shader => "shaders/", _ => "data/" };
+    if !entries.iter().any(|e| e.name.starts_with(root) || (kind != Kind::Shader && (one_down(&e.name, "assets/") || one_down(&e.name, "data/")))) { f.add(Level::Block, format!("There is no {root} folder"), None) }
+    for e in entries {
+        let x = ext(&e.name);
+        if PROGRAMS.contains(&x.as_str()) || x == "class" || x == "jar" { f.add(Level::Block, "Has a program inside, which a pack never needs", Some(&e.name)) }
+        else if matches!(x.as_str(), "zip" | "rar" | "7z") { f.add(Level::Review, "Has another archive inside", Some(&e.name)) }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- what the code can do
+
+const KNOWN_BAD: &[&[u8]] = &[b"dev/neko/nekoclient", b"85.217.144.130", b"files-8ie.pages.dev"];
+
+/// Text that shows up in a class file's constant pool.
+fn risky(b: &[u8]) -> Vec<&'static str> {
+    let has = |n: &[u8]| memmem::find(b, n).is_some();
+    let mut out = vec![];
+    let runs = || memmem::find_iter(b, b"getRuntime").any(|i| {
+        let rest = &b[i..b.len().min(i + 4014)];
+        memmem::find_iter(rest, b"exec").any(|j| rest.get(j + 4).is_none_or(|c| !c.is_ascii_alphanumeric() && *c != b'_'))
+    });
+    if has(b"java/lang/ProcessBuilder") || runs() { out.push("Can start other programs on the machine") }
+    if has(b"defineClass") || has(b"defineAnonymousClass") || has(b"defineHiddenClass") { out.push("Loads code that isn't in the file as plain classes") }
+    if has(b"java/net/URLClassLoader") { out.push("Can load code from outside the file") }
+    if memmem::find_iter(b, b"/api/webhooks/").any(|i| (b[..i].ends_with(b"discord.com") || b[..i].ends_with(b"discordapp.com")) && b.get(i + 14).is_some_and(u8::is_ascii_digit)) { out.push("Contains a fixed Discord webhook") }
+    if [&b"pastebin.com/raw"[..], b"hastebin.com/raw", b"paste.ee/r/", b"transfer.sh", b"ngrok.io", b"trycloudflare.com"].iter().any(|n| has(n)) { out.push("Contacts a paste or tunnel address") }
+    if memmem::find_iter(b, b"http").any(|i| {
+        let r = &b[i + 4..];
+        let Some(r) = r.strip_prefix(b"s").unwrap_or(r).strip_prefix(b"://") else { return false };
+        let host: Vec<&[u8]> = r[..r.len().min(15)].split(|c| *c == b'.').collect();
+        host.len() >= 4 && host[..3].iter().all(|p| (1..=3).contains(&p.len()) && p.iter().all(u8::is_ascii_digit)) && host[3].first().is_some_and(u8::is_ascii_digit)
+    }) { out.push("Contacts a raw IP address") }
+    if [&b".minecraft/launcher_accounts"[..], b"launcher_profiles.json", b"Local Storage/leveldb", b"Login Data"].iter().any(|n| has(n)) { out.push("Mentions files that hold logins") }
+    out
+}
+
+/// A name proves nothing. A file only counts as the library when its bytes match the official release.
+struct Official<'a, S: ?Sized, L> { src: &'a S, entries: &'a [Entry], lib: &'a L, got: HashMap<&'static str, Option<(Vec<u8>, HashMap<String, Entry>)>> }
+impl<S: Source + ?Sized, L: Library> Official<'_, S, L> {
+    async fn matches(&mut self, e: &Entry) -> bool {
+        let Some((_, maven, props)) = LIBRARIES.iter().find(|l| e.name.starts_with(l.0)) else { return false };
+        if !self.got.contains_key(maven) { let r = self.fetch(maven, props).await; self.got.insert(maven, r); }
+        let Some(Some((data, list))) = self.got.get(maven) else { return false };
+        let Some(twin) = list.get(&e.name).filter(|t| t.size == e.size) else { return false };
+        let (a, b) = (zip::read(self.src, e, MAX_ENTRY).await, zip::read(data, twin, MAX_ENTRY).await);
+        a.is_ok() && a == b
+    }
+    async fn fetch(&self, maven: &str, props: &[&str]) -> Option<(Vec<u8>, HashMap<String, Entry>)> {
+        let p = props.iter().find_map(|n| find(self.entries, n))?;
+        let t = text(zip::read(self.src, p, 64 << 10).await.ok()?);
+        let version = t.lines().find_map(|l| l.strip_prefix("version")?.trim_start().strip_prefix('='))?.trim().to_string();
+        if version.is_empty() || version.len() > 30 || !version.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)) { return None }
+        let data = self.lib.get(maven, &version).await?;
+        let list = zip::list(&data).await.ok()?.into_iter().map(|e| (e.name.clone(), e)).collect();
+        Some((data, list))
+    }
+}
+
+async fn code<S: Source + ?Sized>(src: &S, entries: &[Entry], lib: &impl Library, f: &mut Found) -> Res<()> {
+    let mut official = Official { src, entries, lib, got: HashMap::new() };
+    let mut read = 0;
+    for e in entries {
+        let x = ext(&e.name);
+        // Mod loaders load jars from META-INF/jars themselves, and their authors list them. Those still get a look.
+        if x == "jar" || x == "zip" { f.add(Level::Review, "Has another archive inside", Some(&e.name)) }
+        if PROGRAMS.contains(&x.as_str()) && !official.matches(e).await { f.add(Level::Review, "Has native code or scripts inside", Some(&e.name)) }
+        // A name ending in ".class/" is still loaded as a class by Java.
+        if !e.name.trim_end_matches('/').ends_with(".class") { continue }
+        read += e.size;
+        if read > MAX_TOTAL || e.size > MAX_ENTRY { f.add(Level::Review, "Too much code to check automatically", Some(&e.name)); break }
+        let body = zip::read(src, e, MAX_ENTRY).await?;
+        if KNOWN_BAD.iter().any(|n| memmem::find(&body, n).is_some()) { f.add(Level::Block, "Matches the fractureiser malware", Some(&e.name)) }
+        let why = risky(&body);
+        if !why.is_empty() && !official.matches(e).await { for w in why { f.add(Level::Review, w, Some(&e.name)) } }
+    }
+    Ok(())
+}

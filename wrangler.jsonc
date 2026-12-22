@@ -1,23 +1,26 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "fetch",
-  "main": "src/index.ts",
+  "main": "build/index.js",
   "compatibility_date": "2026-12-01",
-  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "build": { "command": "sh scripts/build.sh", "watch_dir": ["src", "core/src", "web"] },
   "workers_dev": false,
   "routes": [{ "pattern": "fetch.rexsystems.me", "custom_domain": true }],
-  "vars": { "BASE_URL": "https://fetch.rexsystems.me" },
-  "assets": { "directory": "./public", "binding": "ASSETS" },
+  // The sitekey is public. Its secret is TURNSTILE_SECRET, set on the Worker.
+  "vars": { "BASE_URL": "https://fetch.rexsystems.me", "TURNSTILE_SITEKEY": "0x4AAAAAAG9A4uN90gtxL3aA" },
+  "assets": { "directory": "./dist/site", "binding": "ASSETS" },
   "d1_databases": [
     { "binding": "DB", "database_name": "fetch", "database_id": "ff15a517-64dd-4460-93ae-b2daf0035991", "migrations_dir": "migrations" }
   ],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "fetch-files" }],
   "durable_objects": { "bindings": [{ "name": "HEAVY", "class_name": "Heavy" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Heavy"] }],
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "20c66bed1184492b9660b51e79bc0acc" }],
   "ratelimits": [
     { "name": "RL_AUTH", "namespace_id": "8101", "simple": { "limit": 10, "period": 60 } },
-    { "name": "RL_WRITE", "namespace_id": "8102", "simple": { "limit": 60, "period": 60 } }
+    { "name": "RL_WRITE", "namespace_id": "8102", "simple": { "limit": 60, "period": 60 } },
+    { "name": "RL_API", "namespace_id": "8103", "simple": { "limit": 120, "period": 60 } },
+    { "name": "RL_KEY", "namespace_id": "8104", "simple": { "limit": 600, "period": 60 } }
   ],
   "triggers": { "crons": ["17 3 * * *", "*/5 * * * *"] },
   "observability": { "enabled": true }

@@ -1,29 +1,20 @@
 {
   "name": "fetch",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "An open home for Minecraft plugins, resource packs and datapacks, with a built-in MCP server.",
+  "description": "An open home for Minecraft plugins, mods, packs and shaders, with a public API and a built-in MCP server.",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "dev": "wrangler d1 migrations apply DB --local && wrangler dev --port 8787 --local-upstream localhost:8787 --upstream-protocol http --var BASE_URL:http://localhost:8787",
-    "test": "vitest run",
-    "check": "tsc --noEmit",
+    "dev": "wrangler d1 migrations apply DB --local && FAST=1 wrangler dev --port 8787 --local-upstream localhost:8787 --upstream-protocol http --var BASE_URL:http://localhost:8787",
+    "test": "sh scripts/test.sh",
+    "test:e2e": "node test/e2e.mjs",
+    "check": "node scripts/assets.mjs",
     "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy"
   },
-  "dependencies": {
-    "@cloudflare/workers-oauth-provider": "^1.5.0",
-    "@modelcontextprotocol/server": "^2.6.0",
-    "fflate": "^0.8.4",
-    "hono": "^5.0.5",
-    "marked": "^18.4.4",
-    "xss": "^1.0.17",
-    "zod": "^4.6.7"
-  },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261217.1",
-    "typescript": "^7.1.2",
-    "vitest": "^5.1.2",
+    "esbuild": "^0.28.2",
+    "fflate": "^0.8.4",
     "wrangler": "^4.177.0"
   }
 }

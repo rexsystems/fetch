@@ -1,4 +1,4 @@
-"""Draws Rex and packs him for public/rex.js.
+"""Draws Rex and packs him for web/rex.js.
 
 The shapes were traced by hand over his photo, then shaded with fur strokes in a fixed palette. Every moving
 part is its own layer, so the page can turn his head, blink, wag and so on.
@@ -6,7 +6,7 @@ part is its own layer, so the page can turn his head, blink, wag and so on.
     pip install numpy opencv-python-headless pillow && python3 tools/rex.py
 
 Writes public/img/rex.png (sitting still), rex-parts.png (the layers), rex-head.webp (his avatar) and the PARTS
-line in public/rex.js.
+line in web/rex.js.
 """
 import json, re
 from pathlib import Path
@@ -250,7 +250,7 @@ def ballm():
         q=np.abs(np.hypot(xx-(x0+sx*11.5),yy-y0)-7.6)<.62; L.flat(m&q,(255,248,214))
     L.dot(int(x0)-4,int(y0)-5,(255,240,170)); L.dot(int(x0)-3,int(y0)-6,(255,240,170)); return L.outline()
 if __name__=='__main__':
-    root=Path(__file__).resolve().parent.parent/'public'
+    home=Path(__file__).resolve().parent.parent; root=home/'public'
     parts={'tail0':tail(30),'tail1':tail(44),'tail2':tail(58),'body':body(),'tag':tag(),'head':head()[0],
            'earl0':ear('l',0),'earl1':ear('l',9),'earr0':ear('r',0),'earr1':ear('r',9),
            'open':eyes('open'),'half':eyes('half'),'shut':eyes('shut'),'happy':eyes('happy'),'jaw1':jaw(1),'jaw2':jaw(2),'ball':ballm()}
@@ -278,5 +278,5 @@ if __name__=='__main__':
     save(rex,'rex.png'); save(sheet,'rex-parts.png')
     head_=still(['body','tag']+face).crop((8,0,120,112)); av=Image.new('RGBA',(112,112),'#2a4fd0'); av.alpha_composite(head_); av.resize((448,448),0).convert('RGB').save(root/'img'/'rex-head.webp',lossless=True)
     line='const PARTS = '+json.dumps({'eyes':[list(e) for e in EYES],**at},separators=(',',':'))+';'
-    js=root/'rex.js'
+    js=home/'web'/'rex.js'
     if js.exists(): js.write_text(re.sub(r'const PARTS = .*;',line,js.read_text(),count=1))
