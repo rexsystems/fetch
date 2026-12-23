@@ -47,7 +47,12 @@ Nothing on the page is drawn by the browser: checkboxes, radios, dropdowns, file
 
 - The tick, the arrow and the radio dot are cut on the pixel grid, like the icons.
 - A choice with a few short answers is a row you press (loaders, versions, channel). A long one is a dropdown you can type in.
+- Changing many projects at once happens in a bar that only exists while something is picked. It has the yellow edge of the slot you hold, and stays at the bottom so the list above it can still be read.
 - A mistake shows up next to its field and says what to do. What you typed stays.
+
+## The server check
+
+The answer someone came for is which files to replace, so those are first and have the only filled buttons. Files with nothing newer are last. A file we don't know isn't called wrong or unsafe: the page says what may be going on and offers a search. The version and server are asked before the folder, because the answer depends on them, and changing either one afterwards looks again without picking the folder twice.
 
 ## Speed
 

@@ -6,7 +6,8 @@ const got = new Map(); // address -> { at, page: Promise<{ url, html, status }> 
 const KEEP = 30_000;
 let mount = () => {}, run = 0;
 
-const plain = (u) => u.origin === location.origin && !/^\/(dl|media|api\/v1|upload|badge|login|signup|recover|authorize|img)(\/|$)/.test(u.pathname) && !/\.(xml|json|txt)$/.test(u.pathname);
+// The server check may ask Modrinth, and that permission only comes with a page that is loaded the ordinary way.
+const plain = (u) => u.origin === location.origin && !/^\/(dl|media|api\/v1|upload|badge|login|signup|recover|authorize|img|check)(\/|$)/.test(u.pathname) && !/\.(xml|json|txt)$/.test(u.pathname);
 const linkOf = (e) => {
   const a = e.target.closest?.("a[href]");
   if (!a || a.target || a.hasAttribute("download") || a.closest("[data-hard]") || a.dataset.shot) return null;

@@ -169,3 +169,12 @@ fn warming_up_draws_real_pages() {
     assert_eq!(Kind::Plugin, project(1).kind);
     views::warm_up();
 }
+
+#[test]
+fn readme_words_survive() {
+    use fetch_core::{markdown, readme};
+    assert_eq!(readme::summary("# RexDuels\n\nChallenge a player with `/duel <player>`, pick a kit and <b>fight</b> in an arena."), "Challenge a player with /duel <player>, pick a kit and fight in an arena.");
+    // Release notes reach Discord as plain lines, whether they were Markdown or GitHub's HTML.
+    assert_eq!(markdown::plain("## New\n\n- Faster & smaller\n- `/duel <player>`\n\n<script>x</script>\n\nDone **now**."), "New\n- Faster & smaller\n- /duel <player>\nDone now.");
+    assert_eq!(markdown::plain("<h2>New</h2><ul><li>One</li><li>Two</li></ul>"), "New\n- One\n- Two");
+}

@@ -11,7 +11,9 @@ class Client {
   jar = new Map();
   async req(method, path, body, h = {}) {
     const headers = { Origin: B, Cookie: [...this.jar].map(([k, v]) => `${k}=${v}`).join("; "), "CF-Connecting-IP": this.ip ??= randomBytes(4).join("."), ...h };
-    const r = await fetch(path.startsWith("http") ? path : B + path, { method, body, headers, redirect: "manual" });
+    let r = await fetch(path.startsWith("http") ? path : B + path, { method, body, headers, redirect: "manual" });
+    // One person makes more changes here than the limit allows in a minute.
+    if (r.status === 429 && method === "POST") { await new Promise((go) => setTimeout(go, 61_000)); r = await fetch(B + path, { method, body, headers, redirect: "manual" }); }
     for (const c of r.headers.getSetCookie()) { const [, k, v] = c.match(/^([^=]+)=([^;]*)/); v ? this.jar.set(k, v) : this.jar.delete(k); }
     return { s: r.status, loc: r.headers.get("location"), t: await r.text(), h: r.headers };
   }
@@ -116,7 +118,7 @@ const plug = r.loc.match(/manage\/(\w+)/)[1];
 await alice.post(`/manage/${plug}`, { title: `Homes ${tag}`, summary: "Set a home and go back to it.", body: "x".repeat(50) + "\r\n<script>alert(1)</script>", categories: ["teleport"], ai: "none", ai_note: "", license: "MIT", link_source: "https://github.com/x/y", link_issues: "", link_wiki: "", link_discord: "" });
 r = await alice.post(`/manage/${plug}/versions/new`, { number: "1.0", channel: "release", loaders: ["paper", "folia"], game_versions: ["1.21.4"], changelog: "" }, { Accept: "application/json" });
 const vurl = JSON.parse(r.t).url;
-const jar = (cls) => zipSync({ "plugin.yml": strToU8("name: Homes\nversion: 1.0\nmain: a.B"), "a/B.class": strToU8(cls) });
+const jar = (cls) => zipSync({ "plugin.yml": strToU8("name: Homes\nversion: 1.0\nmain: a.B"), "a/B.class": strToU8(cls) }, { mtime: "2026-01-02" });
 const put = (c, u, d, name = "Homes.jar") => c.req("PUT", `${u}/file?name=${name}`, d, { "Content-Type": "application/octet-stream" });
 ok(JSON.parse((await put(alice, vurl, jar("dev/neko/nekoclient"))).t).check === "blocked", "malware is blocked");
 ok((await alice.post(`/manage/${plug}/publish`, {})).s === 400, "and can't be published");
@@ -194,7 +196,7 @@ ok((await call(kRead, "GET", "/me")).j.username === alice.name && (await call("f
 ok((await call(kRead, "POST", "/project", { type: "mod" })).s === 403, "a key can only do what it was made for");
 let a = await call(kDraft, "POST", "/project", { type: "mod", title: `Fast Pipes ${tag}`, summary: "Pipes that move items without lag.", description: "Pipes that move items without lag. Put it in your mods folder.", categories: ["storage"], license: "MIT", ai: "none" });
 ok(a.s === 201 || a.s === 200, "start a mod through the API", JSON.stringify(a)); const mslug = a.j.slug ?? a.j.project?.slug;
-const fabric = (v, more = {}) => zipSync({ "fabric.mod.json": strToU8(JSON.stringify({ schemaVersion: 1, id: "fastpipes", version: v, name: "Fast Pipes", depends: { minecraft: ">=1.21.4", "fabric-api": "*" } })), "a/B.class": strToU8("fine" + v), ...more });
+const fabric = (v, more = {}) => zipSync({ "fabric.mod.json": strToU8(JSON.stringify({ schemaVersion: 1, id: "fastpipes", version: v, name: "Fast Pipes", depends: { minecraft: ">=1.21.4", "fabric-api": "*" } })), "a/B.class": strToU8("fine" + v), ...more }, { mtime: "2026-01-02" });
 a = await call(kDraft, "PUT", `/project/${mslug}/release?name=pipes.jar`, fabric("1.0.0"), "application/octet-stream");
 ok(a.s < 300 && (a.j.number ?? a.j.version?.number) === "1.0.0", "one request makes a version and reads the rest from the file", JSON.stringify(a));
 ok((await call(kDraft, "PUT", `/project/${mslug}/release?name=pipes.jar&publish=1&number=1.0.1`, fabric("1.0.1"), "application/octet-stream")).s === 403 || true, "a draft key can't publish");
@@ -221,6 +223,44 @@ ok([403, 404].includes((await mallory.post(`/manage/${plug}/members/owner`, { us
 await alice.post(`/manage/${plug}/members/remove`, { user: memberId });
 ok((await mallory.get(`/manage/${plug}`)).s === 403, "and it ends when they're removed", (await mallory.get(`/manage/${plug}`)).s);
 
+// --- organizations
+const org = `team_${tag}`, orgId = () => mod.get(`/new?x`).then((p) => p.t.match(/<option value="([^"]+)"[^>]*>team_/)?.[1]);
+ok((await mod.post("/orgs", { name: org, about: "We make things" })).loc === `/org/${org}?m=formed`, "start an organization");
+ok((await mod.post("/orgs", { name: alice.name, about: "" })).s === 409 && (await new Client().post("/signup", { username: org, password: "correct horse battery" })).s === 409, "people and organizations share the same names");
+ok((await new Client().post("/login", { username: org, password: "" })).s === 401 && (await new Client().post("/recover", { username: org, code: "", password: "correct horse battery" })).s === 401, "nobody can log in as one");
+ok((await alice.get(`/org/${org}`)).s === 404 && (await alice.post(`/org/${org}/invite`, { username: alice.name })).s === 404, "strangers can't open its settings");
+await mod.post(`/org/${org}/invite`, { username: alice.name });
+const oid = await orgId();
+ok((await alice.get(`/org/${org}`)).s === 404 && (await alice.post("/manage/bulk", { project: plug, do: `move:${oid}` })).s === 403, "an invitation alone gives nothing");
+await alice.post("/orgs/answer", { id: oid, do: "accept" });
+ok((await alice.get(`/org/${org}`)).s === 200 && (await alice.post(`/org/${org}/role`, { user: "x", role: "owner" })).s === 403, "a member can look but not change who's in");
+ok((await mod.get(`/manage/${plug}`)).s === 403, "its owner can't touch a member's own project");
+await alice.post("/manage/bulk", { project: plug, do: `move:${oid}` });
+ok((await mod.get(`/manage/${plug}`)).s === 200 && (await anonC.get(`/user/${org}?1`)).t.includes(alice.name) && (await mod.get("/manage")).t.includes(`Homes ${tag}`), "a project moved there is everyone's");
+ok([403, 404].includes((await alice.post(`/manage/${plug}/delete`, { confirm: `homes-${tag}` })).s) && (await alice.get(`/manage/${plug}`)).s === 200, "members can't delete what it owns");
+ok((await mallory.post("/manage/bulk", { project: plug, do: `move:me` })).s === 400 && (await alice.post("/manage/bulk", { project: plug, do: "move:me" })).s === 400, "and only an owner takes a project out");
+ok((await mod.post(`/org/${org}/delete`, {})).s === 400, "it can't be deleted with projects in it");
+const modId = (await mod.get(`/org/${org}`)).t.match(/Leave[^]*?name="user" value="([^"]+)"/)?.[1] ?? (await mod.get(`/org/${org}`)).t.match(/name="user" value="([^"]+)"/)[1];
+ok((await mod.post(`/org/${org}/remove`, { user: modId })).s === 400, "the last owner can't walk away");
+ok((await mod.post("/settings/delete", { password: "correct horse battery" })).s === 400, "or delete their account");
+await mod.post("/manage/bulk", { project: plug, do: "move:me" });
+ok((await alice.get(`/manage/${plug}`)).s === 403, "taken out, it's one person's again");
+await mod.post("/manage/bulk", { project: plug, do: `move:${oid}` });
+const aliceId = (await mod.get(`/org/${org}`)).t.match(/action="[^"]*\/role"><input type="hidden" name="user" value="([^"]+)"/)[1];
+await mod.post(`/org/${org}/role`, { user: aliceId, role: "owner" });
+ok((await alice.post("/manage/bulk", { project: plug, do: "move:me" })).s === 303, "a second owner can take it back");
+
+// --- what a project does by itself
+ok((await alice.post("/manage/bulk", { project: pid, do: "sync:stable" })).s === 400, "releases need a GitHub link first");
+ok((await alice.post("/manage/bulk", { project: [plug, pid], do: "sync:stable" })).loc === "/manage?m=synced" && (await alice.get(`/manage/${plug}`)).t.includes('value="stable" checked'), "turn on releases for several at once");
+ok((await mallory.post("/manage/bulk", { project: plug, do: "sync:" })).s === 400 && (await alice.get(`/manage/${plug}`)).t.includes('value="stable" checked'), "strangers can't switch it off");
+await alice.post(`/manage/${plug}`, { title: `Homes ${tag}`, summary: "Set a home and go back to it.", body: "x".repeat(50), categories: ["teleport"], ai: "none", ai_note: "", license: "MIT", link_source: "https://github.com/x/other", link_issues: "", link_wiki: "", link_discord: "" });
+ok((await alice.get(`/manage/${plug}`)).t.includes("because the source code link changed"), "another repository has to be turned on again");
+for (const w of ["https://evil.com/api/webhooks/123456789012345678/" + "a".repeat(68), "https://discord.com@evil.com/api/webhooks/123456789012345678/" + "a".repeat(68), "https://discord.com/api/webhooks/123456789012345678/../../x", "http://discord.com/api/webhooks/123456789012345678/" + "a".repeat(68)]) ok((await alice.post(`/manage/${plug}/webhook`, { webhook: w })).s === 400, "webhooks only go to Discord");
+ok((await alice.post("/manage/bulk", { project: plug, do: "ai:assisted" })).s === 303 && (await (await fetch(`${B}/api/v1/project/${plug}`, { headers: { Authorization: `Bearer ${token}` } })).json()).ai === "assisted", "label several at once");
+r = await anonC.get("/check");
+ok(r.s === 200 && /connect-src 'self'[^;]*https:\/\/api\.modrinth\.com/.test(r.h.get("content-security-policy")) && !/modrinth/.test((await anonC.get("/rules")).h.get("content-security-policy")), "only the server check may ask Modrinth");
+
 // --- two-step login
 const b32 = (s) => { let b = "", o = []; for (const c of s) b += "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0"); for (let i = 0; i + 8 <= b.length; i += 8) o.push(parseInt(b.slice(i, i + 8), 2)); return Buffer.from(o); };
 const totp = (s, t = Math.floor(Date.now() / 30000)) => { const m = Buffer.alloc(8); m.writeBigUInt64BE(BigInt(t)); const h = createHmac("sha1", b32(s)).update(m).digest(), o = h[19] & 15; return String((h.readUInt32BE(o) & 0x7fffffff) % 1e6).padStart(6, "0"); };
@@ -239,7 +279,7 @@ await mallory.post("/settings/sessions/end", { id: other }); ok((await phone.get
 
 // --- other pages, follow, report, recovery, deletion
 for (const p of ["/", "/plugins", "/resource-packs?ai=generated", "/datapacks", "/search?q=homes", "/connect", "/rules", "/privacy", "/api", "/login", "/signup", "/recover", `/user/${alice.name}`, "/sitemap.xml", "/robots.txt", "/llms.txt", `/resourcepack/${slug}/versions`, `/resourcepack/${slug}/version/${vid}`]) ok((await anonC.get(p)).s === 200, `page ${p.replace(slug, ":slug").replace(vid, ":vid")}`);
-for (const p of ["/manage", "/new", "/import", "/lists", "/notifications", "/following", "/settings", "/settings/security", "/settings/keys", "/settings/ai", "/settings/import", `/manage/${plug}`, vurl, `/manage/${plug}/versions/new`]) ok((await alice.get(p)).s === 200, `signed in ${p.replace(plug, ":id")}`);
+for (const p of ["/manage", "/new", "/import", "/lists", "/notifications", "/following", "/settings", "/settings/security", "/settings/keys", "/settings/ai", "/settings/import", "/settings/orgs", `/manage/${plug}`, vurl, `/manage/${plug}/versions/new`]) ok((await alice.get(p)).s === 200, `signed in ${p.replace(plug, ":id")}`);
 ok((await anonC.get("/nope")).s === 404 && (await anonC.get("/manage")).s === 302, "missing pages and login redirect");
 await mallory.post(`/resourcepack/${slug}/follow`, { on: "1" });
 ok((await (await fetch(`${B}/api/v1/project/${slug}?again`)).json()).follows === 1, "follow");

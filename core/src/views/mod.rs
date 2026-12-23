@@ -3,6 +3,7 @@ pub mod account;
 pub mod docs;
 pub mod icons;
 pub mod manage;
+pub mod orgs;
 pub mod pages;
 pub mod project;
 pub mod ui;

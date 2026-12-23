@@ -1,5 +1,6 @@
 //! Projects, versions and files: finding, writing, checking and publishing them.
 use crate::auth::{USER, taken};
+use crate::auto::announce;
 use crate::core::*;
 use crate::q;
 use fetch_core::catalog::*;
@@ -17,11 +18,16 @@ pub enum Via { Web, Mcp, Import, Api }
 impl Via { fn id(self) -> &'static str { match self { Via::Web => "web", Via::Mcp => "mcp", Via::Import => "import", Via::Api => "api" } } }
 
 /// What a card needs. The description stays out, since it can be 60 KB.
-pub const CARD: &str = "p.id, p.slug, p.owner_id, p.kind, p.title, p.summary, p.icon_key, p.ai, p.ai_stated, p.ai_note, p.license, p.status, p.downloads, p.follows, p.created_at, p.updated_at, p.published_at, u.username AS owner";
+pub const CARD: &str = "p.id, p.slug, p.owner_id, p.kind, p.title, p.summary, p.icon_key, p.ai, p.ai_stated, p.ai_note, p.license, p.status, p.downloads, p.follows, p.created_at, p.updated_at, p.published_at, u.username AS owner, u.org AS owner_org";
 const FROM: &str = "FROM projects p JOIN users u ON u.id = p.owner_id";
 const VERSION: &str = "SELECT v.id, v.project_id, v.number, v.channel, v.changelog, v.loaders, v.game_versions, v.depends, v.status, v.downloads, v.created_at, v.published_at, f.id AS file_id, f.name AS file_name, f.size AS file_size, f.sha512, f.sha1, f.r2_key, f.scan, f.scan_report
   FROM versions v LEFT JOIN files f ON f.version_id = v.id";
 const OPEN: &str = "('draft','rejected')";
+/// Who may edit a project, and who may also delete it or give it away. The project is p and the person is ?2.
+pub const MINE: &str = "(p.owner_id = ?2 OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = ?2 AND m.accepted = 1) OR EXISTS (SELECT 1 FROM org_members o WHERE o.org_id = p.owner_id AND o.user_id = ?2 AND o.accepted = 1))";
+pub const BOSS: &str = "(p.owner_id = ?2 OR EXISTS (SELECT 1 FROM org_members o WHERE o.org_id = p.owner_id AND o.user_id = ?2 AND o.accepted = 1 AND o.role = 'owner'))";
+/// The people behind an owner: the person, or the owners of the organization.
+const BEHIND: &str = "(id = ?1 AND org = 0 OR id IN (SELECT user_id FROM org_members WHERE org_id = ?1 AND role = 'owner' AND accepted = 1))";
 
 // ---------------------------------------------------------------- the list of Minecraft versions
 
@@ -53,8 +59,8 @@ pub fn can_edit(p: &Project, u: Option<&User>) -> bool { p.mine == 1 || u.is_som
 /// A project and everything about it, if this person may see it.
 pub async fn get_project(c: &Core, r: &str, u: Option<&User>) -> Res<Project> {
     let me = u.map_or("", |u| &u.id);
-    let p: Option<Project> = q!(c, format!("SELECT {CARD}, p.body, p.body_html, p.links, p.review_note, p.pending, p.created_via,
-        (p.owner_id = ?2 OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = ?2 AND m.accepted = 1)) AS mine {FROM} WHERE p.slug = ?1 OR p.id = ?1 LIMIT 1"), r, me).one().await?;
+    let p: Option<Project> = q!(c, format!("SELECT {CARD}, p.body, p.body_html, p.links, p.review_note, p.pending, p.created_via, p.sync,
+        {MINE} AS mine, {BOSS} AS boss {FROM} WHERE p.slug = ?1 OR p.id = ?1 LIMIT 1"), r, me).one().await?;
     match p { Some(p) if p.public() || can_edit(&p, u) => Ok(p), _ => stop(404, "There's no project here.") }
 }
 /// For changing something. Moderators act through review, not by editing other people's work.
@@ -62,7 +68,7 @@ pub async fn own_project(c: &Core, r: &str, u: &User) -> Res<Project> {
     let p = get_project(c, r, Some(u)).await?;
     if p.mine == 1 { Ok(p) } else { stop(403, "Only the people on this project can change it.") }
 }
-pub fn owner_only(p: &Project, u: &User) -> Res<()> { if p.owner_id == u.id { Ok(()) } else { stop(403, "Only the owner can do that.") } }
+pub fn owner_only(p: &Project, u: &User) -> Res<()> { if p.boss == 1 || p.owner_id == u.id { Ok(()) } else { stop(403, "Only the owner can do that.") } }
 
 /// The description as HTML. Made once when it's saved, and here for projects from before that.
 pub async fn with_html(c: &Core, mut p: Project) -> Res<Project> {
@@ -85,11 +91,11 @@ pub fn tags_query(c: &Core, ids: &[&str]) -> Res<Query> { Ok(q!(c, "SELECT proje
 pub async fn tags(c: &Core, list: &[Project]) -> Res<TagMap> { if list.is_empty() { return Ok(TagMap::new()) } Ok(tag_map(tags_query(c, &list.iter().map(|p| &p.id[..]).collect::<Vec<_>>())?.all().await?)) }
 pub async fn tags_of(c: &Core, p: &Project) -> Res<Tags> { Ok(tags(c, std::slice::from_ref(p)).await?.remove(&p.id).unwrap_or_default()) }
 pub fn shots_query(c: &Core, id: &str) -> Res<Query> { Ok(q!(c, "SELECT id, r2_key, title FROM gallery WHERE project_id = ? ORDER BY created_at", id)) }
-pub fn members_query(c: &Core, id: &str) -> Res<Query> { Ok(q!(c, "SELECT m.user_id, u.username, u.avatar_key, m.accepted FROM project_members m JOIN users u ON u.id = m.user_id WHERE m.project_id = ? ORDER BY m.created_at", id)) }
+pub fn members_query(c: &Core, id: &str) -> Res<Query> { Ok(q!(c, "SELECT m.user_id, u.username, u.avatar_key, m.accepted, 'member' AS role FROM project_members m JOIN users u ON u.id = m.user_id WHERE m.project_id = ? ORDER BY m.created_at", id)) }
 
 pub async fn projects_of(c: &Core, user: &str, all: bool) -> Res<Vec<Project>> {
-    let cols = "p.pending IS NOT NULL AS has_pending, CASE WHEN p.pending IS NULL THEN NULL ELSE '1' END AS pending, p.created_via, p.review_note";
-    let w = if all { "p.owner_id = ?1 OR p.id IN (SELECT project_id FROM project_members WHERE user_id = ?1 AND accepted = 1)" } else { "p.status = 'published' AND (p.owner_id = ?1 OR p.id IN (SELECT project_id FROM project_members WHERE user_id = ?1 AND accepted = 1))" };
+    let cols = "p.pending IS NOT NULL AS has_pending, CASE WHEN p.pending IS NULL THEN NULL ELSE '1' END AS pending, p.created_via, p.review_note, p.sync";
+    let w = if all { "p.owner_id = ?1 OR p.id IN (SELECT project_id FROM project_members WHERE user_id = ?1 AND accepted = 1) OR p.owner_id IN (SELECT org_id FROM org_members WHERE user_id = ?1 AND accepted = 1)" } else { "p.status = 'published' AND (p.owner_id = ?1 OR p.id IN (SELECT project_id FROM project_members WHERE user_id = ?1 AND accepted = 1))" };
     q!(c, format!("SELECT {CARD}, {cols} {FROM} WHERE {w} ORDER BY p.updated_at DESC LIMIT 300"), user).all().await
 }
 
@@ -173,7 +179,7 @@ pub async fn update_project(c: &Core, p: &Project, patch: ProjectPatch, via: Via
         let mut all = serde_json::to_value(p.pending().unwrap_or_default())?;
         for (k, v) in serde_json::to_value(&d)?.as_object().into_iter().flatten() { all[k] = v.clone() }
         let mut list = vec![q!(c, "UPDATE projects SET pending = ? WHERE id = ?", all.to_string(), &p.id)];
-        if p.pending.is_none() { list.push(notify(c, &p.owner_id, "suggestion", &format!("Your AI wants to change {}", p.title), "Read the changes, then accept or discard them.", &format!("/manage/{}", p.id))?) }
+        if p.pending.is_none() { list.push(notify_owner(c, p, "suggestion", &format!("Your AI wants to change {}", p.title), "Read the changes, then accept or discard them.", &format!("/manage/{}", p.id))?) }
         c.batch(list).await?;
         return Ok(false);
     }
@@ -183,6 +189,8 @@ pub async fn update_project(c: &Core, p: &Project, patch: ProjectPatch, via: Via
 
 async fn write_patch(c: &Core, p: &Project, d: ProjectPatch, clear: bool) -> Res<()> {
     let mut set = vec!["updated_at = ?".to_string()];
+    // Whoever turned the releases on trusted that repository, not whichever one comes next.
+    if !p.sync.is_empty() && d.links.as_ref().is_some_and(|l| l.source != p.links().source) { set.push("sync = '', sync_note = 'Off, because the source code link changed.'".into()) }
     let mut args = vec![Arg::from(now())];
     if d.ai.is_some() { set.push("ai_stated = 1".into()) }
     if clear { set.push("pending = NULL".into()) }
@@ -218,7 +226,7 @@ pub async fn delete_project(c: &Core, p: &Project) -> Res<()> {
 
 pub async fn invite(c: &Core, p: &Project, u: &User, name: &str) -> Res<()> {
     owner_only(p, u)?;
-    let who: Option<String> = q!(c, "SELECT id FROM users WHERE username = ? AND banned = 0", name.trim()).value("id").await?;
+    let who: Option<String> = q!(c, "SELECT id FROM users WHERE username = ? AND banned = 0 AND org = 0", name.trim()).value("id").await?;
     let Some(who) = who.filter(|w| *w != u.id) else { return stop(404, "There's nobody here with that name.") };
     if q!(c, "SELECT count(*) n FROM project_members WHERE project_id = ?", &p.id).count().await? >= 20 { return stop(400, "A project holds 20 members.") }
     if q!(c, "INSERT OR IGNORE INTO project_members (project_id, user_id, created_at) VALUES (?,?,?)", &p.id, &who, now()).run().await? == 0 { return stop(409, "They're already on this project.") }
@@ -238,7 +246,7 @@ pub async fn hand_over(c: &Core, p: &Project, u: &User, who: &str) -> Res<()> {
     owner_only(p, u)?;
     if q!(c, "SELECT 1 n FROM project_members WHERE project_id = ? AND user_id = ? AND accepted = 1", &p.id, who).count().await? == 0 { return stop(400, "They have to accept your invitation first.") }
     c.batch(vec![q!(c, "UPDATE projects SET owner_id = ? WHERE id = ?", who, &p.id), q!(c, "DELETE FROM project_members WHERE project_id = ? AND user_id = ?", &p.id, who),
-        q!(c, "INSERT INTO project_members (project_id, user_id, accepted, created_at) VALUES (?,?,1,?)", &p.id, &u.id, now()), notify(c, who, "invite", &format!("You own {} now", p.title), &format!("{} handed it over to you.", u.username), &format!("/manage/{}", p.id))?]).await?;
+        q!(c, "INSERT OR IGNORE INTO project_members (project_id, user_id, accepted, created_at) VALUES (?,?,1,?)", &p.id, &u.id, now()), notify(c, who, "invite", &format!("You own {} now", p.title), &format!("{} handed it over to you.", u.username), &format!("/manage/{}", p.id))?]).await?;
     Ok(())
 }
 
@@ -334,6 +342,7 @@ pub async fn submit_project(c: &Core, u: &User, p: &Project) -> Res<&'static str
         ];
         b.extend(went_out(c, &p.id)?);
         c.batch(b).await?;
+        if let Some(v) = list.iter().find(|v| v.open() && v.file_id.is_some()) { announce(c, p, &v.id).await }
         return Ok("published");
     }
     c.batch(vec![
@@ -354,6 +363,7 @@ pub async fn submit_version(c: &Core, u: &User, p: &Project, v: &Version) -> Res
         b.extend(went_out(c, &p.id)?);
         b.push(notify_followers(c, p, &v.number)?);
         c.batch(b).await?;
+        announce(c, p, &v.id).await;
         return Ok("published");
     }
     q!(c, format!("UPDATE versions SET status = 'review' WHERE id = ? AND status IN {OPEN}"), &v.id).run().await?;
@@ -371,29 +381,31 @@ pub async fn review(c: &Core, p: &Project, approve: bool, note: &str) -> Res<()>
     if !approve {
         if note.is_empty() { return stop(400, "Say what has to change, so the owner can fix it.") }
         c.batch(vec![
-            notify(c, &p.owner_id, "changes", &format!("{} needs changes", p.title), note, &format!("/manage/{}", p.id))?,
+            notify_owner(c, p, "changes", &format!("{} needs changes", p.title), note, &format!("/manage/{}", p.id))?,
             q!(c, "UPDATE versions SET status = 'rejected' WHERE project_id = ? AND status = 'review'", &p.id),
             // A new version that fails review doesn't take the whole project down.
             q!(c, "UPDATE projects SET status = CASE WHEN status = 'review' THEN 'rejected' ELSE status END, review_note = ? WHERE id = ?", note, &p.id),
         ]).await?;
         return Ok(());
     }
-    let waiting: Vec<String> = versions_query(c, &p.id, true)?.all::<Version>().await?.into_iter().filter(|v| v.status == "review").map(|v| v.number).collect();
-    let mut b = vec![notify(c, &p.owner_id, "approved", &format!("{} is public", p.title), &if waiting.is_empty() { "A moderator approved it.".into() } else { format!("Approved: {}.", waiting.join(", ")) }, &p.url())?];
+    let list: Vec<Version> = versions_query(c, &p.id, true)?.all::<Version>().await?.into_iter().filter(|v| v.status == "review").collect();
+    let waiting: Vec<&str> = list.iter().map(|v| &v.number[..]).collect();
+    let mut b = vec![notify_owner(c, p, "approved", &format!("{} is public", p.title), &if waiting.is_empty() { "A moderator approved it.".into() } else { format!("Approved: {}.", waiting.join(", ")) }, &p.url())?];
     if p.public() { for n in &waiting { b.push(notify_followers(c, p, n)?) } }
     b.push(q!(c, "UPDATE versions SET status = 'published', published_at = ? WHERE project_id = ? AND status = 'review'", now(), &p.id));
     b.push(q!(c, "UPDATE projects SET status = 'published', published_at = COALESCE(published_at, ?), review_note = '' WHERE id = ?", now(), &p.id));
-    b.push(q!(c, "UPDATE users SET trusted = 1 WHERE id = ?", &p.owner_id));
+    b.push(q!(c, format!("UPDATE users SET trusted = 1 WHERE {BEHIND}"), &p.owner_id));
     b.extend(went_out(c, &p.id)?);
     c.batch(b).await?;
+    for v in list.iter().take(3) { announce(c, p, &v.id).await }
     Ok(())
 }
 
 pub async fn take_down(c: &Core, p: &Project, note: &str) -> Res<()> {
     let note = cut(note.trim(), 1000);
     if note.is_empty() { return stop(400, "Say why, so the owner knows.") }
-    c.batch(vec![q!(c, "UPDATE projects SET status = 'rejected', review_note = ? WHERE id = ?", note, &p.id), q!(c, "UPDATE users SET trusted = 0 WHERE id = ?", &p.owner_id),
-        notify(c, &p.owner_id, "changes", &format!("{} was taken down", p.title), note, &format!("/manage/{}", p.id))?]).await?;
+    c.batch(vec![q!(c, "UPDATE projects SET status = 'rejected', review_note = ? WHERE id = ?", note, &p.id), q!(c, format!("UPDATE users SET trusted = 0 WHERE {BEHIND}"), &p.owner_id),
+        notify_owner(c, p, "changes", &format!("{} was taken down", p.title), note, &format!("/manage/{}", p.id))?]).await?;
     Ok(())
 }
 
@@ -457,6 +469,10 @@ pub async fn set_follow(c: &Core, u: &User, p: &Project, on: bool) -> Res<()> {
 
 pub fn notify(c: &Core, user: &str, kind: &str, title: &str, body: &str, url: &str) -> Res<Query> {
     Ok(q!(c, "INSERT INTO notifications (id, user_id, kind, title, body, url, created_at) VALUES (?,?,?,?,?,?,?)", new_id(), user, kind, cut(title, 120), cut(body, 300), url, now()))
+}
+/// News about a project goes to its owner, or to everyone in the organization that owns it.
+pub fn notify_owner(c: &Core, p: &Project, kind: &str, title: &str, body: &str, url: &str) -> Res<Query> {
+    Ok(q!(c, "INSERT INTO notifications (id, user_id, kind, title, body, url, created_at) SELECT lower(hex(randomblob(8))), id, ?2, ?3, ?4, ?5, ?6 FROM users WHERE id = ?1 AND org = 0 OR id IN (SELECT user_id FROM org_members WHERE org_id = ?1 AND accepted = 1)", &p.owner_id, kind, cut(title, 120), cut(body, 300), url, now()))
 }
 /// One row for each follower, made in SQL so a popular project doesn't need a loop.
 fn notify_followers(c: &Core, p: &Project, number: &str) -> Res<Query> {

@@ -36,7 +36,8 @@ pub fn clean(md: &str, repo: &str) -> String {
 }
 
 pub fn summary(readme: &str) -> String {
-    let plain = re(r"<[^>]+>").replace_all(readme, "").into_owned();
+    // Tags go, but <player> inside `code` is a word people need.
+    let plain = re(r"`[^`\n]+`|<[^>]+>").replace_all(readme, |c: &Captures| if c[0].starts_with('`') { c[0].to_string() } else { String::new() }).into_owned();
     let skip = re(r"^(#|<|!\[|\||```|[-*] |\d+\. |>)");
     let para = plain.split("\n\n").map(str::trim).find(|p| p.len() >= 20 && !skip.is_match(p)).unwrap_or("");
     let s = re(r"\[([^\]]*)\]\([^)]*\)").replace_all(para, "$1").replace(['*', '_', '`'], "");

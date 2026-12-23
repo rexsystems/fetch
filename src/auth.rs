@@ -11,7 +11,7 @@ use worker::*;
 
 const ROUNDS: u32 = 100_000; // the most Workers allows
 pub const SESSION_DAYS: i64 = 60;
-pub const USER: &str = "u.id, u.username, u.bio, u.avatar_key, u.role, u.trusted, u.banned, u.modrinth_user, u.created_at, u.totp_on";
+pub const USER: &str = "u.id, u.username, u.bio, u.avatar_key, u.role, u.trusted, u.banned, u.modrinth_user, u.created_at, u.totp_on, u.org";
 
 #[wasm_bindgen]
 extern "C" {
@@ -56,7 +56,7 @@ pub fn taken(e: Oops, msg: &str) -> Oops { match e { Oops::Bug(m) if m.contains(
 pub enum LogIn { In(String), NeedsCode(String) }
 pub async fn log_in(c: &Core, name: &str, password: &str) -> Res<LogIn> {
     #[derive(Deserialize)] struct Row { id: String, password_hash: String, banned: i64, totp_on: i64 }
-    let row: Option<Row> = q!(c, "SELECT id, password_hash, banned, totp_on FROM users WHERE username = ?", name).one().await?;
+    let row: Option<Row> = q!(c, "SELECT id, password_hash, banned, totp_on FROM users WHERE username = ? AND org = 0", name).one().await?;
     let ok = matches(c, password, row.as_ref().map(|r| r.password_hash.as_str())).await?;
     let Some(r) = row.filter(|_| ok) else { return stop(401, "Wrong username or password.") };
     if r.banned == 1 { return stop(403, "This account is suspended.") }
@@ -86,7 +86,7 @@ pub async fn use_code(c: &Core, user: &str, code: &str) -> Res<bool> {
 pub async fn recover(c: &Core, name: &str, code: &str, password: &str) -> Res<(String, String)> {
     input::password(password)?;
     #[derive(Deserialize)] struct Row { id: String, recovery_hash: String }
-    let row: Option<Row> = q!(c, "SELECT id, recovery_hash FROM users WHERE username = ? AND banned = 0", name).one().await?;
+    let row: Option<Row> = q!(c, "SELECT id, recovery_hash FROM users WHERE username = ? AND banned = 0 AND org = 0", name).one().await?;
     let given = sha256(&code.trim().to_lowercase());
     let Some(r) = row.filter(|r| safe_eq(&given, &r.recovery_hash)) else { return stop(401, "That username and recovery code don't match.") };
     let fresh = new_recovery();
@@ -120,7 +120,7 @@ pub async fn start_session(c: &Core, user: &str, ua: &str) -> Res<String> {
 pub async fn from_session(c: &Core, token: &str) -> Res<Option<User>> {
     q!(c, format!("SELECT {USER}, (SELECT count(*) FROM (SELECT 1 FROM notifications n WHERE n.user_id = u.id AND n.seen = 0 LIMIT 10)) AS unseen FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = ? AND s.expires_at > ? AND u.banned = 0"), sha256(token), now()).one().await
 }
-pub async fn user_by_id(c: &Core, id: &str) -> Res<Option<User>> { q!(c, format!("SELECT {USER} FROM users u WHERE u.id = ? AND u.banned = 0"), id).one().await }
+pub async fn user_by_id(c: &Core, id: &str) -> Res<Option<User>> { q!(c, format!("SELECT {USER} FROM users u WHERE u.id = ? AND u.banned = 0 AND u.org = 0"), id).one().await }
 
 pub async fn new_key(c: &Core, user: &str, name: &str, scopes: &[String], days: i64) -> Res<String> {
     if q!(c, "SELECT count(*) n FROM tokens WHERE user_id = ?", user).count().await? >= 20 { return stop(400, "You have 20 keys already. Delete one first.") }

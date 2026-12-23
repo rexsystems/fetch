@@ -42,3 +42,15 @@ pub fn render(src: &str) -> String {
     for side in ["left", "center", "right"] { if out.contains("text-align") { out = out.replace(&format!(" style=\"text-align: {side}\""), &format!(" align=\"{side}\"")) } }
     CLEAN.clean(&out).to_string()
 }
+
+/// The words without the formatting, for places that show plain text.
+pub fn plain(src: &str) -> String {
+    let mut s = render(src);
+    for (a, b) in [("<li>", "- "), ("<br>", "\n"), ("</li>", "\n"), ("</p>", "\n"), ("</pre>", "\n"), ("</tr>", "\n"), ("</td>", " ")] { s = s.replace(a, b) }
+    for n in 1..=6 { s = s.replace(&format!("</h{n}>"), "\n") }
+    let mut out = String::with_capacity(s.len());
+    let mut inside = false;
+    for c in s.chars() { match c { '<' => inside = true, '>' if inside => inside = false, c if !inside => out.push(c), _ => {} } }
+    let lines: Vec<String> = crate::readme::unescape(&out).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && l != "-").collect();
+    lines.join("\n")
+}

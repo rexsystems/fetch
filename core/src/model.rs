@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, HashMap};
 pub struct User {
     pub id: String, pub username: String, #[serde(default)] pub bio: String, pub avatar_key: Option<String>, pub role: String, pub trusted: i64, pub banned: i64,
     pub modrinth_user: Option<String>, pub created_at: i64, #[serde(default)] pub totp_on: i64, #[serde(default)] pub unseen: i64,
+    /// 1 for an organization: a name that owns projects, and that nobody can log in to.
+    #[serde(default)] pub org: i64,
 }
 impl User { pub fn is_mod(&self) -> bool { self.role != "user" } }
 
@@ -20,6 +22,8 @@ pub struct Project {
     pub created_at: i64, pub updated_at: i64, pub published_at: Option<i64>, pub owner: String,
     /// 1 when the person asking may edit it: the owner, or a member who accepted.
     #[serde(default)] pub mine: i64, #[serde(default)] pub waiting: i64,
+    /// 1 when they may also delete it or give it away.
+    #[serde(default)] pub boss: i64, #[serde(default)] pub owner_org: i64, #[serde(default)] pub sync: String,
 }
 impl Project {
     pub fn url(&self) -> String { format!("/{}/{}", self.kind.id(), self.slug) }
@@ -94,7 +98,11 @@ pub fn tag_map(rows: Vec<TagRow>) -> TagMap {
 }
 
 #[derive(Debug, Clone, Deserialize)] pub struct Shot { pub id: String, pub r2_key: String, pub title: String }
-#[derive(Debug, Clone, Deserialize)] pub struct Member { pub user_id: String, pub username: String, pub avatar_key: Option<String>, pub accepted: i64 }
+#[derive(Debug, Clone, Deserialize)] pub struct Member { pub user_id: String, pub username: String, pub avatar_key: Option<String>, pub accepted: i64, #[serde(default)] pub role: String }
+#[derive(Debug, Clone, Deserialize)] pub struct Org { pub id: String, pub username: String, #[serde(default)] pub bio: String, pub avatar_key: Option<String>, pub role: String, pub accepted: i64, pub projects: i64, pub members: i64 }
+impl Org { pub fn boss(&self) -> bool { self.role == "owner" } }
+/// What a project does by itself.
+#[derive(Debug, Clone, Default, Deserialize)] pub struct Auto { pub sync: String, pub sync_at: i64, pub sync_note: String, pub hooked: i64 }
 #[derive(Debug, Clone, Deserialize)] pub struct Note { pub kind: String, pub title: String, pub body: String, pub url: String, pub seen: i64, pub created_at: i64 }
 #[derive(Debug, Clone, Deserialize)] pub struct Collection { pub id: String, pub owner_id: String, pub owner: String, pub name: String, pub about: String, pub public: i64, pub items: i64, #[serde(default)] pub holds: i64 }
 #[derive(Debug, Clone, Deserialize)] pub struct Job { pub id: String, pub user_id: String, pub repo: String, pub kind: Kind, pub ai: Option<String>, pub categories: String, pub publish: i64, pub status: String, pub note: String, pub tries: i64, pub project_id: Option<String> }

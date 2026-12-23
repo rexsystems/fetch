@@ -37,5 +37,5 @@ export async function about(file) {
   if (f["META-INF/mods.toml"]) on.add("forge");
   for (const [k, l] of [["fabric-loader", "fabric"], ["quilt-loader", "quilt"], ["neoforge", "neoforge"], ["forge", "forge"]]) if (pack?.dependencies?.[k]) on.add(l);
   const real = (v) => (v && !v.includes("$") ? String(v) : undefined);
-  return { number: real(yaml(yml, "version")) ?? real(fabric?.version) ?? real(toml(forge, "version")) ?? real(pack?.versionId) ?? real(vel?.version), loaders: [...on], from: yaml(yml, "api-version") ?? JSON.stringify(fabric?.depends?.minecraft ?? "").match(/\d+\.\d+(\.\d+)?/)?.[0] ?? pack?.dependencies?.minecraft };
+  return { name: real(yaml(yml, "name")) ?? real(fabric?.name) ?? real(toml(forge, "displayName")) ?? real(vel?.name), number: real(yaml(yml, "version")) ?? real(fabric?.version) ?? real(toml(forge, "version")) ?? real(pack?.versionId) ?? real(vel?.version), loaders: [...on], from: yaml(yml, "api-version") ?? JSON.stringify(fabric?.depends?.minecraft ?? "").match(/\d+\.\d+(\.\d+)?/)?.[0] ?? pack?.dependencies?.minecraft };
 }

@@ -38,7 +38,7 @@ fn version_list(d: &Page) -> Markup {
 pub fn page(d: Page) -> Markup {
     let p = d.p;
     let url = p.url();
-    let owner = d.user.is_some_and(|u| u.id == p.owner_id);
+    let owner = p.mine == 1;
     let public: Vec<&Version> = d.versions.iter().filter(|v| v.public() && v.file_id.is_some()).collect();
     let latest = public.iter().find(|v| v.channel == "release").or(public.first()).copied();
     let shown = d.version.or(latest);

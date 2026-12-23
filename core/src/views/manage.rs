@@ -56,19 +56,19 @@ fn changes(p: &Project, tags: &Tags, d: &ProjectPatch) -> Vec<(&'static str, Str
     out
 }
 
-pub struct Manage<'a> { pub p: &'a Project, pub versions: &'a [Version], pub shots: &'a [Shot], pub tags: &'a Tags, pub days: &'a [Day], pub members: &'a [Member], pub user: &'a User, pub base: &'a str }
+pub struct Manage<'a> { pub p: &'a Project, pub versions: &'a [Version], pub shots: &'a [Shot], pub tags: &'a Tags, pub days: &'a [Day], pub members: &'a [Member], pub auto: &'a Auto, pub user: &'a User, pub base: &'a str }
 
 #[inline(never)]
 pub fn manage(m: Manage) -> Markup {
     let p = m.p;
     let at = format!("/manage/{}", p.id);
-    let owner = p.owner_id == m.user.id;
+    let owner = p.boss == 1;
     let todo = missing(p, m.versions, &m.tags.category);
     let links = p.links();
     html! {
         div.project-band { (art(p, true)) header.wrap.project-head { (project_icon(p, Pic::L, true)) div { h1 { (p.title) } div.tags { (status_tag(&p.status)) span.tag { (p.kind.one()) } (ai_tag(p)) } } div.project-actions { a.btn href=(p.url()) { (if p.public() { "View page" } else { "Preview page" }) } } } }
         div.wrap.manage {
-            nav.side aria-label="On this page" { @if p.open() { a href="#publish" { "Publish" } } @for (id, t) in [("versions", "Versions"), ("images", "Images"), ("page", "Page"), ("people", "People"), ("numbers", "Downloads"), ("share", "Share"), ("remove", "Remove")] { a href={ "#" (id) } { (t) } } }
+            nav.side aria-label="On this page" { @if p.open() { a href="#publish" { "Publish" } } @for (id, t) in [("versions", "Versions"), ("auto", "Automatic"), ("images", "Images"), ("page", "Page"), ("people", "People"), ("numbers", "Downloads"), ("share", "Share"), ("remove", "Remove")] { a href={ "#" (id) } { (t) } } }
             div.manage-main {
                 @if !p.review_note.is_empty() { (notice("bad", html! { strong { "A moderator asked for changes." } " " (p.review_note) })) }
                 @if p.ai_stated == 0 { (notice("info", html! { strong { "Say if AI was used." } " Visitors see \"The author hasn't said yet\" until you pick an answer " a href="#ai" { "below" } " and save the page." })) }
@@ -86,6 +86,7 @@ pub fn manage(m: Manage) -> Markup {
                     @if m.versions.is_empty() { p.muted { "Add a version to upload your file." } } @else { ul.versions { @for v in m.versions { li { (channel_mark(v)) div { a.strong href={ (at) "/versions/" (v.id) } { (v.number) } " " (status_tag(&v.status)) p { (v.file_name.as_deref().unwrap_or("No file yet")) } } p.muted { (ago(v.when())) }
                         @if p.public() && v.open() && v.file_id.is_some() && !v.blocked() { form method="post" action={ (at) "/versions/" (v.id) "/publish" } { button.btn.primary type="submit" { "Publish" } } } } } } }
                 }
+                (automatic(p, m.auto, &at))
                 section id="images" { h2 { "Images" } div.images {
                     div { h3 { "Icon" } div.drop data-upload={ (at) "/icon" } data-accept="image/*" { (project_icon(p, Pic::L, false)) span { "Choose an icon" } } p.hint { "Square, up to 4 MB." } }
                     div { h3 { "Gallery" } div.thumbs { @for g in m.shots { figure { img src=(media(&g.r2_key)) alt=(if g.title.is_empty() { "Gallery image" } else { &g.title }) width="176" height="99" loading="lazy"; form method="post" action={ (at) "/gallery/" (g.id) "/delete" } data-gone="figure" { button.btn.small type="submit" { "Delete" } } } } div.drop data-upload={ (at) "/gallery" } data-accept="image/*" { (i("plus")) span { "Add an image" } } } }
@@ -101,7 +102,7 @@ pub fn manage(m: Manage) -> Markup {
                     button.btn.primary type="submit" { "Save page" }
                 } }
                 section id="people" { h2 { "People" } p { "Members can edit the page and publish versions. Only the owner can delete the project or change who's on it." }
-                    ul.plain { li { div { strong { (p.owner) } p.muted { "Owner" } } }
+                    ul.plain { li { div { strong { (p.owner) } p.muted { @if p.owner_org == 1 { "Owner. " a href={ "/user/" (p.owner) } { "Everyone in the organization" } " can work on it too." } @else { "Owner" } } } }
                         @for x in m.members { li { div { strong { (x.username) } p.muted { (if x.accepted == 1 { "Member" } else { "Hasn't answered yet" }) } }
                             @if owner { div.buttons { @if x.accepted == 1 { form method="post" action={ (at) "/members/owner" } data-confirm={ "Make " (x.username) " the owner? You stay on as a member." } { input type="hidden" name="user" value=(x.user_id); button.btn type="submit" { "Make owner" } } } form method="post" action={ (at) "/members/remove" } data-gone="li" { input type="hidden" name="user" value=(x.user_id); button.btn type="submit" { "Remove" } } } }
                             @else if x.user_id == m.user.id { form method="post" action={ (at) "/members/remove" } data-confirm="Leave this project?" { input type="hidden" name="user" value=(x.user_id); button.btn type="submit" { "Leave" } } } } } }
@@ -122,6 +123,26 @@ pub fn manage(m: Manage) -> Markup {
             }
         }
     }
+}
+
+/// What happens without the owner: releases that come in, and messages that go out.
+#[inline(never)]
+fn automatic(p: &Project, a: &Auto, at: &str) -> Markup {
+    let github = p.links().source.to_lowercase().starts_with("https://github.com/");
+    let waiting = a.sync_at == 0 && !a.sync.is_empty() && p.public();
+    html! { section id="auto" { h2 { "Automatic" }
+        h3 { "New releases from GitHub" }
+        @if !github { p { "Add your GitHub repository as the source code link " a href="#page" { "under Page" } ", and new releases can come over by themselves." } @if !a.sync_note.is_empty() { p.muted { (a.sync_note) } } }
+        @else {
+            form method="post" action={ (at) "/sync" } { fieldset.field { legend.sr { "Which releases to bring over" } div.segments { @for (v, l) in [("", "Off"), ("stable", "Stable releases"), ("all", "Every release")] { label { input type="radio" name="mode" value=(v) checked[a.sync == v] data-now; span { (l) } } } } } noscript { button.btn type="submit" { "Save" } } }
+            @if !a.sync.is_empty() { p.muted data-poll=[waiting.then_some("3")] { @if !p.public() { "This starts once the project is public." } @else if waiting { "Looking at GitHub now." } @else { (a.sync_note) " Checked " (ago(a.sync_at)) "." } } @if p.public() && !waiting { form method="post" action={ (at) "/sync" } { input type="hidden" name="mode" value=(a.sync); button.btn.small type="submit" { "Check now" } } } }
+            @else if !a.sync_note.is_empty() { p.muted { (a.sync_note) } }
+            p.hint { "We look about once an hour. A new file is checked like any other, and what it runs on is read from it. If you make a build for every change, pick stable releases." }
+        }
+        h3 { "Messages on Discord" }
+        @if a.hooked == 1 { form.inline method="post" action={ (at) "/webhook" } { p.state { (i("chat")) strong { "New versions are announced in your channel." } } input type="hidden" name="webhook" value=""; button.btn type="submit" { "Stop" } } }
+        @else { form.stack method="post" action={ (at) "/webhook" } { (field("Webhook address", "webhook", "In Discord: Server settings, Integrations, Webhooks. We send a test message right away and never show the address again.", html! { div.inline { input id="webhook" name="webhook" type="url" required placeholder="https://discord.com/api/webhooks/" autocomplete="off"; button.btn type="submit" { "Connect" } } })) } }
+    } }
 }
 
 /// Versions of the game, with each big release as a group you can pick in one go.
@@ -166,13 +187,14 @@ pub fn version_form(p: &Project, v: Option<&Version>, known: &[String]) -> Marku
 }
 
 #[inline(never)]
-pub fn new_project(kind: Option<Kind>) -> Markup {
+pub fn new_project(kind: Option<Kind>, orgs: &[Org], org: &str) -> Markup {
     html! { div.wrap.slim { h1 { "New project" }
         ul.ways { @for (href, ic, t, d) in [("/import", "code", "From GitHub", "We read your README and newest release."), ("/settings/import", "down", "From Modrinth", "Bring over projects from your own account."), ("/connect", "link", "With your AI", "It writes the draft, you check it.")] { li { a href=(href) { (icon(ic, 40)) span { b { (t) } (d) } } } } }
         h2 { "Or start from scratch" }
         form.stack method="post" action="/new" {
             fieldset.field { legend { "What is it?" } div.type-pick { @for k in KINDS { label { input type="radio" name="type" value=(k.id()) required checked[kind == Some(k)]; (icon(k.id(), 40)) span { (k.one()) } } } } }
             (field("Title", "title", "", html! { input id="title" name="title" required minlength="3" maxlength="64"; }))
+            @if orgs.iter().any(|o| o.accepted == 1) { (field("Owner", "org", "", select("org", "org", std::iter::once(("", "You")).chain(orgs.iter().filter(|o| o.accepted == 1).map(|o| (&o.id[..], &o.username[..]))), org))) }
             (field("Summary", "summary", "One sentence. People see this in search.", html! { input id="summary" name="summary" required minlength="10" maxlength="200" data-count; }))
             (ai_fields("", ""))
             button.btn.primary type="submit" { "Create draft" } p.hint { "Only you can see a draft." }
@@ -211,13 +233,13 @@ pub fn day_chart(days: &[Day]) -> Markup {
 
 #[inline(never)]
 fn mine(list: &[&Project], me: &str) -> Markup {
-    html! { ul.rows { @for p in list { li.row { (project_icon(p, Pic::M, false)) div.row-main { h3 { a.cover href={ "/manage/" (p.id) } data-project { (p.title) } } @if p.owner_id != me { p.by { "by " (p.owner) } } p.sum { (p.summary) }
-        div.tags { (status_tag(&p.status)) @if p.pending.is_some() { span.tag.tag-review { "Your AI suggests changes" } } @if p.created_via == "mcp" && p.status == "draft" { span.tag { "Drafted by your AI" } } @if p.ai_stated == 0 { span.tag.tag-review { "Say if AI was used" } } (ai_tag(p)) } }
+    html! { ul.rows.picks { @for p in list { li.row { label.row-pick { input type="checkbox" name="project" value=(p.id) form="bulk" data-pick; span.sr { "Pick " (p.title) } } (project_icon(p, Pic::M, false)) div.row-main { h3 { a.cover href={ "/manage/" (p.id) } data-project { (p.title) } } @if p.owner_id != me { p.by { "by " (p.owner) } } p.sum { (p.summary) }
+        div.tags { (status_tag(&p.status)) @if p.pending.is_some() { span.tag.tag-review { "Your AI suggests changes" } } @if p.created_via == "mcp" && p.status == "draft" { span.tag { "Drafted by your AI" } } @if p.ai_stated == 0 { span.tag.tag-review { "Say if AI was used" } } (ai_tag(p)) @if !p.sync.is_empty() { span.tag { (icon("code", 10)) "From GitHub" } } } }
         div.row-end { dl.stats { (stat("down", "Downloads", &count(p.downloads))) (stat("clock", "Updated", &ago(p.updated_at))) } } } } } }
 }
 
 #[inline(never)]
-pub fn dashboard(projects: &[Project], days: &[Day], me: &User) -> Markup {
+pub fn dashboard(projects: &[Project], days: &[Day], orgs: &[Org], me: &User) -> Markup {
     let (live, open): (Vec<&Project>, Vec<&Project>) = projects.iter().partition(|p| p.public() && p.pending.is_none() && p.ai_stated == 1);
     let unstated = projects.iter().filter(|p| p.ai_stated == 0 && p.owner_id == me.id).count();
     html! { div.wrap.band {
@@ -228,7 +250,21 @@ pub fn dashboard(projects: &[Project], days: &[Day], me: &User) -> Markup {
             section { h2 { "Downloads" } (day_chart(days)) }
             @if !open.is_empty() { section { h2 { "Needs you" } (mine(&open, &me.id)) } }
             @if !live.is_empty() { section { h2 { "Public" } (mine(&live, &me.id)) } }
+            (bulk(orgs))
         }
+    } }
+}
+
+/// One change for many projects. It shows up once something is picked.
+#[inline(never)]
+fn bulk(orgs: &[Org]) -> Markup {
+    let moves: Vec<(String, String)> = orgs.iter().filter(|o| o.accepted == 1).map(|o| (format!("move:{}", o.id), format!("Move to {}", o.username))).collect();
+    let fixed = [("", "What should change?"), ("sync:stable", "Bring over stable GitHub releases"), ("sync:all", "Bring over every GitHub release"), ("sync:", "Stop bringing over releases"), ("hook", "Announce versions on Discord"), ("nohook", "Stop announcing on Discord"), ("ai:none", "Say no AI was used"), ("ai:assisted", "Say AI helped"), ("ai:generated", "Say they're made with AI")];
+    html! { form.bulk id="bulk" method="post" action="/manage/bulk" aria-label="Change the picked projects" {
+        p { b data-picked { "Picked" } button.linkish type="button" data-pick-all { "Pick all" } button.linkish type="button" data-pick-none { "Clear" } }
+        (select("bulk-do", "do", fixed.into_iter().chain(moves.iter().map(|m| (&m.0[..], &m.1[..]))).chain((!moves.is_empty()).then_some(("move:me", "Move back to yourself"))), ""))
+        input.bulk-hook name="webhook" type="url" aria-label="Discord webhook address" placeholder="https://discord.com/api/webhooks/" autocomplete="off";
+        button.btn.primary type="submit" { "Change them" }
     } }
 }
 

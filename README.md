@@ -13,6 +13,10 @@ A home for free Minecraft plugins, mods, resource packs, datapacks, shaders and 
 - A built-in **MCP server**, so your AI can write the page, make versions and send the files
 - Import from GitHub releases, or from Modrinth for projects on your own account
 - Automatic file checks, and a moderation queue for new accounts and anything risky
+- **Organizations**: projects that belong to a team, with owners and members
+- New GitHub releases become versions by themselves, and new versions are announced on Discord, both off until you turn them on
+- [A server check](https://fetch.rexsystems.me/check): pick your plugins or mods folder and see what has a newer version. The files are read in the browser and never sent
+- Changes to many projects at once
 - Members on a project, two-step login, and a list of the devices you're logged in on
 - A **public API**, with keys that can only do what you allow, and one request to release from CI
 - Atom feeds and README badges for every project
@@ -48,7 +52,7 @@ curl -T build/libs/my-plugin.jar \
 
 ## How files are checked
 
-`core/src/scan.rs` reads every upload. Known malware and broken files are blocked. Risky code, such as starting programs or loading classes from the network, goes to a moderator. A clean file from an account with an approved project goes live right away. It's a filter, not an antivirus.
+`core/src/scan.rs` reads every upload. Known malware and broken files are blocked. Risky code, such as starting programs or loading classes from the network, goes to a moderator. A clean file from an account with an approved project goes live right away. A release that comes in from GitHub takes the same road, as the person who turned it on. It's a filter, not an antivirus.
 
 ## Run it
 

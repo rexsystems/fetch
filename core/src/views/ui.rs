@@ -143,6 +143,8 @@ pub struct Stats { pub script: String, pub id: String, pub origin: String }
 pub struct Meta<'a> {
     pub title: &'a str, pub about: &'a str, pub path: &'a str, pub image: Option<String>, pub hidden: bool, pub notice: &'a str, pub error: &'a str, pub current: &'a str, pub home: bool, pub turnstile: bool,
     pub feed: Option<String>, pub data: Option<String>,
+    /// Another site this page may ask something, for the security policy.
+    pub asks: &'a str,
 }
 
 const NAV: [(&str, &str, &str); 7] = [
@@ -194,7 +196,7 @@ pub fn layout(l: &Look, m: Meta, body: Markup) -> String {
                                 div.menu-list {
                                     p { (u.username) }
                                     a href="/new" { (i("plus")) "New project" } a href="/manage" { (i("chart")) "Your projects" } a href="/lists" { (i("save")) "Your lists" } a href="/following" { (i("heart")) "Following" }
-                                    a href={ "/user/" (u.username) } { (i("user")) "Your profile" } a href="/settings" { (i("gear")) "Settings" }
+                                    a href="/check" { (i("shield")) "Check your server" } a href={ "/user/" (u.username) } { (i("user")) "Your profile" } a href="/settings" { (i("gear")) "Settings" }
                                     @if u.is_mod() { a href="/moderation" { (i("shield")) "Moderation" } }
                                     form method="post" action="/logout" data-hard { button type="submit" { (i("right")) "Log out" } }
                                 }
@@ -205,6 +207,7 @@ pub fn layout(l: &Look, m: Meta, body: Markup) -> String {
                 } }
                 (dialog("nav", "Menu", html! { nav.sheet aria-label="Menu" {
                     @for (k, href, label) in NAV { a href=(href) aria-current=[current(k)] { (i(if k == "connect" { "link" } else { k })) (label) } }
+                    a href="/check" { (i("shield")) "Check your server" }
                     @if user.is_some() { a href="/new" { (i("plus")) "New project" } } @else { a href="/login" data-hard { (i("user")) "Log in" } a href="/signup" data-hard { (i("plus")) "Sign up" } }
                     button type="button" data-theme-toggle { (i("moon")) "Light or dark" }
                 } }))
@@ -217,6 +220,7 @@ pub fn layout(l: &Look, m: Meta, body: Markup) -> String {
                     nav aria-label="Footer" {
                         p { "Find " @for (n, k) in KINDS.iter().enumerate() { @if n > 0 { (if n == 5 { " and " } else { ", " }) } a href=(k.path()) { (k.many().to_lowercase()) } } "." }
                         p { "Bring your own: " a href="/new" { "start a project" } ", " a href="/import" { "import from GitHub" } ", " a href="/connect" { "connect your AI" } " or " a href="/api" { "use the API" } "." }
+                        p { "Run a server? " a href="/check" { "See what's outdated on it" } "." }
                         p { "Read " a href="/rules" { "the rules" } ", " a href="/privacy" { "what we keep about you" } " and " a href="https://github.com/rexsystems/fetch" { "the source code" } "." }
                     }
                     p.legal { "Made by " a href="https://rexsystems.me" { "RexSystems" } ". Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft." }

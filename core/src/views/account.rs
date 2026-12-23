@@ -68,13 +68,14 @@ pub fn authorize(app: &str, host: &str, handle: &str, user: &User) -> Markup {
 }
 
 /// The pages of Settings: address, icon, short name for the slot.
-pub const TABS: &[(&str, &str, &str)] = &[("", "user", "Profile"), ("security", "protection", "Security"), ("keys", "key", "API keys"), ("ai", "link", "AI"), ("import", "down", "Import")];
+pub const TABS: &[(&str, &str, &str)] = &[("", "user", "Profile"), ("security", "protection", "Security"), ("orgs", "team", "Orgs"), ("keys", "key", "Keys"), ("ai", "link", "AI"), ("import", "down", "Import")];
 
 /// One page of Settings, and what it needs to know.
 pub enum Setting<'a> {
-    Profile { invites: &'a [Project], theme: &'a str, list: bool },
+    Profile { invites: &'a [Project], orgs: &'a [Org], theme: &'a str, list: bool },
     /// `setup` is the secret of a second step that is being set up.
     Security { sessions: &'a [Session], setup: Option<&'a str> },
+    Orgs { orgs: &'a [Org] },
     Keys { keys: &'a [Key], new_key: Option<&'a str> },
     Ai { apps: &'a [App], base: &'a str },
     Import { code: &'a str, modrinth: Option<&'a [Offer]> },
@@ -87,12 +88,20 @@ fn group(id: &str, title: &str, about: Markup, body: Markup) -> Markup {
 
 #[inline(never)]
 pub fn settings(u: &User, s: Setting) -> Markup {
-    let at = match &s { Setting::Profile { .. } => "", Setting::Security { .. } => "security", Setting::Keys { .. } => "keys", Setting::Ai { .. } => "ai", Setting::Import { .. } => "import" };
+    let at = match &s { Setting::Profile { .. } => "", Setting::Security { .. } => "security", Setting::Orgs { .. } => "orgs", Setting::Keys { .. } => "keys", Setting::Ai { .. } => "ai", Setting::Import { .. } => "import" };
     html! {
         div.page-head.settings-head { div.wrap { (avatar(&u.username, u.avatar_key.as_deref(), Pic::M)) div { h1 { "Settings" } p { (u.username) ", here since " (short_date(u.created_at / DAY)) } } a.btn href={ "/user/" (u.username) } { "See your profile" } } }
         nav.wrap.tabs aria-label="Settings" { div.hotbar { @for (to, ic, t) in TABS { a href=(if to.is_empty() { "/settings".into() } else { format!("/settings/{to}") }) aria-current=[(*to == at).then_some("page")] data-tab { (i(ic)) span { (t) } } } } }
         div.wrap.sets { @match s {
-            Setting::Profile { invites, theme, list } => (profile(u, invites, theme, list)),
+            Setting::Profile { invites, orgs, theme, list } => (profile(u, invites, orgs, theme, list)),
+            Setting::Orgs { orgs } => {
+                @if orgs.iter().any(|o| o.accepted == 1) { (group("orgs", "Your organizations", html! { p { "Projects that belong to a group instead of one person." } }, super::orgs::list(orgs))) }
+                (group("new-org", "Start one", html! { p { "It gets its own page and name. Everyone you invite can work on its projects." } }, html! { form.stack method="post" action="/orgs" {
+                    (field("Name", "oname", "Public, like a username. 3 to 24 letters, numbers, dashes or underscores.", html! { input id="oname" name="name" required minlength="3" maxlength="24" autocomplete="off" autocapitalize="none" spellcheck="false"; }))
+                    (field("About", "oabout", "", html! { input id="oabout" name="about" maxlength="160" placeholder="What do you make together?"; }))
+                    button.btn.primary type="submit" { "Create organization" }
+                } }))
+            },
             Setting::Security { sessions, setup } => (security(u, sessions, setup)),
             Setting::Keys { keys, new_key } => (api_keys(keys, new_key)),
             Setting::Ai { apps, base } => (group("apps", "Connected AI", html! { p { "Assistants you let in. They can write drafts and suggest changes. They can't publish or delete." } }, html! {
@@ -105,9 +114,12 @@ pub fn settings(u: &User, s: Setting) -> Markup {
 }
 
 #[inline(never)]
-fn profile(u: &User, invites: &[Project], theme: &str, list: bool) -> Markup {
+fn profile(u: &User, invites: &[Project], orgs: &[Org], theme: &str, list: bool) -> Markup {
     html! {
-        @if !invites.is_empty() { (group("invites", "Invitations", html! { p { "People who want to work on something with you." } }, html! { ul.plain { @for p in invites { li { (project_icon(p, Pic::S, true)) div { strong { (p.title) } p.muted { "From " (p.owner) } } form.buttons method="post" action={ "/manage/" (p.id) "/join" } { button.btn.primary name="do" value="accept" type="submit" { "Accept" } button.btn name="do" value="decline" type="submit" { "No thanks" } } } } } })) }
+        @let asked: Vec<&Org> = orgs.iter().filter(|o| o.accepted == 0).collect();
+        @if !invites.is_empty() || !asked.is_empty() { (group("invites", "Invitations", html! { p { "People who want to work on something with you." } }, html! { ul.plain {
+            @for o in asked { li { (avatar(&o.username, o.avatar_key.as_deref(), Pic::S)) div { strong { (o.username) } p.muted { "An organization with " (o.members) (if o.members == 1 { " person" } else { " people" }) } } form.buttons method="post" action="/orgs/answer" { input type="hidden" name="id" value=(o.id); button.btn.primary name="do" value="accept" type="submit" { "Join" } button.btn name="do" value="decline" type="submit" { "No thanks" } } } }
+            @for p in invites { li { (project_icon(p, Pic::S, true)) div { strong { (p.title) } p.muted { "From " (p.owner) } } form.buttons method="post" action={ "/manage/" (p.id) "/join" } { button.btn.primary name="do" value="accept" type="submit" { "Accept" } button.btn name="do" value="decline" type="submit" { "No thanks" } } } } } })) }
         (group("profile", "Your profile", html! { p { "Everyone can see this on your page and next to your projects." } }, html! {
             div.drop.drop-round data-upload="/settings/avatar" data-accept="image/*" { (avatar(&u.username, u.avatar_key.as_deref(), Pic::L)) div { span { "Change picture" } p.hint { "Square looks best. Up to 4 MB." } } }
             form.stack method="post" action="/settings/profile" { (field("Bio", "bio", "", html! { textarea id="bio" name="bio" rows="2" maxlength="160" placeholder="What do you make?" data-count { (u.bio) } })) button.btn.primary type="submit" { "Save profile" } }

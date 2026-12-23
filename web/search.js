@@ -61,8 +61,8 @@ export function suggests(root) {
   }
 }
 
-const PLACES = [["Plugins", "/plugins", "plugin"], ["Mods", "/mods", "mod"], ["Resource packs", "/resource-packs", "resourcepack"], ["Datapacks", "/datapacks", "datapack"], ["Shaders", "/shaders", "shader"], ["Modpacks", "/modpacks", "modpack"], ["Trending this week", "/search?sort=trending", "trending"], ["Connect your AI", "/connect", "link"], ["API", "/api", "code"], ["Rules", "/rules", "shield"]];
-const MINE = [["New project", "/new", "plus"], ["Your projects", "/manage", "chart"], ["Your lists", "/lists", "save"], ["Following", "/following", "heart"], ["Notifications", "/notifications", "bell"], ["Settings", "/settings", "gear"]];
+const PLACES = [["Plugins", "/plugins", "plugin"], ["Mods", "/mods", "mod"], ["Resource packs", "/resource-packs", "resourcepack"], ["Datapacks", "/datapacks", "datapack"], ["Shaders", "/shaders", "shader"], ["Modpacks", "/modpacks", "modpack"], ["Trending this week", "/search?sort=trending", "trending"], ["Check your server for updates", "/check", "shield"], ["Connect your AI", "/connect", "link"], ["API", "/api", "code"], ["Rules", "/rules", "shield"]];
+const MINE = [["New project", "/new", "plus"], ["Your projects", "/manage", "chart"], ["Your lists", "/lists", "save"], ["Following", "/following", "heart"], ["Notifications", "/notifications", "bell"], ["Settings", "/settings", "gear"], ["Your organizations", "/settings/orgs", "team"]];
 
 export function palette() {
   if ($("dialog.palette")) return;

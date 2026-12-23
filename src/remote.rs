@@ -31,7 +31,7 @@ async fn fetch_from(start: &str, hosts: &[&str], max: u64) -> Res<Vec<u8>> {
 }
 const GITHUB: &[&str] = &["github.com", "raw.githubusercontent.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"];
 /// Nothing when GitHub has no such page.
-async fn github_text(url: &str) -> Res<Option<String>> {
+pub async fn github_text(url: &str) -> Res<Option<String>> {
     let mut init = RequestInit::new();
     let h = Headers::new();
     h.set("User-Agent", "rexsystems/fetch (https://fetch.rexsystems.me)")?;

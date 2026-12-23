@@ -2,7 +2,7 @@
 use crate::core::*;
 use crate::projects::Scanned;
 use crate::remote::Maven;
-use crate::{auth, mcp, remote};
+use crate::{auth, auto, mcp, remote};
 use fetch_core::catalog::Kind;
 use fetch_core::scan::{Finding, Level, NoLibrary, Report, scan};
 use fetch_core::util::hex;
@@ -37,6 +37,7 @@ async fn run(env: &Env, req: &mut Request) -> Res<Response> {
         "/scan" => { let (kind, key, size): (Kind, String, u64) = req.json().await?; json(&check(&c, kind, &key, size).await?) }
         "/hash" => { let (key, size): (String, u64) = req.json().await?; let (a, b, _) = hashes(&c, &key, size, false).await?; json(&(a, b)) }
         "/import" => { let id: String = req.json().await?; json(&remote::import(&c, &id).await?) }
+        "/sync" => { let only: String = req.json().await?; auto::sync(&c, &only).await?; json(&true) }
         "/mcp" => {
             let user = req.headers().get("X-User")?.unwrap_or_default();
             let Some(u) = auth::user_by_id(&c, &user).await? else { return stop(403, "This account isn't available.") };

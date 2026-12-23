@@ -49,6 +49,7 @@ pub fn home(h: Home) -> Markup {
             @if h.trending.len() >= 4 { section.wrap.band { div.head-row { h2 { "Picking up this week" } a href="/search?sort=trending" { "See what's trending" } } (rows(h.trending, h.tags, h.known, true, true, false)) } }
             section.wall { div.wrap {
                 h2 { "What does your server need?" }
+                p { "Already running one? " a href="/check" { "See which of its files are outdated" } "." }
                 ul { @for c in &cats { li { a href={ (c.kind.path()) "?c=" (c.value) } { (icon(&c.value, 40)) span { (c.kind.category(&c.value).unwrap_or(&c.value)) } b { (c.n) span.sr { (if c.n == 1 { " project" } else { " projects" }) } } } } } }
             } }
             section.wrap.band { div.head-row { h2 { (if h.popular.first().is_some_and(|p| p.downloads > 0) { "Most downloaded" } else { "More on the shelf" }) } a href="/search?sort=downloads" { "All projects" } } (rows(h.popular, h.tags, h.known, true, true, false)) }
@@ -114,7 +115,7 @@ pub fn discover(s: &Search, hits: &Hits, tags: &TagMap, known: &[String], cards:
     let loaders = s.kind.map(|k| k.loaders().to_vec()).unwrap_or_default();
     let ai_options = std::iter::once(("", "Show everything")).chain(AI_FILTERS.iter().copied());
     html! { form action=(at) data-filters {
-        @if let Some(k) = s.kind { (page_head(k.id(), k.many(), html! { (k.about()) }, html! {})) } @else {
+        @if let Some(k) = s.kind { (page_head(k.id(), k.many(), html! { (k.about()) }, html! { @if k.is_jar() { a.btn href="/check" { (i("shield")) "Check your server" } } })) } @else {
             div.page-head { div.wrap { div { h1 { @if s.q.is_empty() { "Every project" } @else { "Results for \"" (s.q) "\"" } } p { "Plugins, mods, packs and shaders in one list." } } } }
         }
         div.wrap.discover {
@@ -166,12 +167,14 @@ pub fn collection_links(lists: &[Collection]) -> Markup {
 }
 
 #[inline(never)]
-pub fn user_page(who: &User, projects: &[Project], lists: &[Collection], tags: &TagMap, known: &[String], me: bool) -> Markup {
+pub fn user_page(who: &User, projects: &[Project], lists: &[Collection], tags: &TagMap, known: &[String], people: &[Member], orgs: &[Org], me: bool) -> Markup {
     let d = projects.iter().map(|p| p.downloads).sum::<i64>();
     html! {
-        div.page-head { div.wrap { (avatar(&who.username, who.avatar_key.as_deref(), Pic::L)) div { h1 { (who.username) } p { @if !who.bio.is_empty() { (who.bio) } @else if me { "You haven't written a bio yet." } @else { "Joined " (ago(who.created_at)) "." } }
-            p.figures { b { (projects.len()) } (if projects.len() == 1 { " project" } else { " projects" }) b { (count(d)) } (if d == 1 { " download" } else { " downloads" }) } } @if me { a.btn href="/settings" { "Edit profile" } } } }
+        div.page-head { div.wrap { (avatar(&who.username, who.avatar_key.as_deref(), Pic::L)) div { h1 { (who.username) } p { @if !who.bio.is_empty() { (who.bio) } @else if me { (if who.org == 1 { "There's nothing written about it yet." } else { "You haven't written a bio yet." }) } @else { (if who.org == 1 { "Started " } else { "Joined " }) (ago(who.created_at)) "." } }
+            p.figures { b { (projects.len()) } (if projects.len() == 1 { " project" } else { " projects" }) b { (count(d)) } (if d == 1 { " download" } else { " downloads" }) } } @if me { a.btn href=(if who.org == 1 { format!("/org/{}", who.username) } else { "/settings".into() }) { (if who.org == 1 { "Edit" } else { "Edit profile" }) } } } }
         div.wrap.band {
+            @if !people.is_empty() { section { h2 { "People" } ul.faces { @for x in people.iter().filter(|x| x.accepted == 1) { li { a href={ "/user/" (x.username) } { (avatar(&x.username, x.avatar_key.as_deref(), Pic::S)) span { (x.username) } } } } } } }
+            @if orgs.iter().any(|o| o.accepted == 1) { section { h2 { "Organizations" } ul.faces { @for x in orgs.iter().filter(|x| x.accepted == 1) { li { a href={ "/user/" (x.username) } { (avatar(&x.username, x.avatar_key.as_deref(), Pic::S)) span { (x.username) } } } } } } }
             @if !lists.is_empty() { section { h2 { "Lists" } (collection_links(lists)) } }
             section { h2 { "Projects" } @if projects.is_empty() { p.muted { "No public projects yet." } } @else { (rows(projects, tags, known, true, true, false)) } }
         }

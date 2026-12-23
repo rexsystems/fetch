@@ -21,6 +21,8 @@ function page(root) {
   versionFilter(root);
   gallery(root);
   tryApi(root);
+  bulk(root);
+  if ($("[data-check]", root)) import("./check.js").then((m) => { if ($("[data-check]")) m.checker($("#main")); }).catch(() => toast("Part of this page didn't load. Reload it.", true));
   seen();
   const flash = $("[data-flash]", root);
   if (flash) { toast(flash.textContent.trim()); flash.remove(); const u = new URL(location.href); if (u.searchParams.has("m")) { u.searchParams.delete("m"); history.replaceState(history.state, "", u); } }
@@ -35,7 +37,7 @@ function page(root) {
 }
 
 /** Umami asks this before it counts anything. Pages only you can see are none of its business. */
-const PRIVATE = /^\/(manage|settings|moderation|notifications|following|lists?|import|new|save|authorize)(\/|$)/, path = (u) => { try { return new URL(u, location.origin).pathname; } catch { return ""; } };
+const PRIVATE = /^\/(manage|settings|org|moderation|notifications|following|lists?|import|new|save|authorize)(\/|$)/, path = (u) => { try { return new URL(u, location.origin).pathname; } catch { return ""; } };
 globalThis.countable = (type, p) => (!p || PRIVATE.test(path(p.url)) ? null : PRIVATE.test(path(p.referrer)) ? { ...p, referrer: "" } : p);
 
 // ---------------------------------------------------------------- things that work the same everywhere
@@ -75,6 +77,8 @@ addEventListener("change", (e) => {
   cookie(k, v);
   forget();
 });
+/** A choice that saves itself. */
+addEventListener("change", (e) => { if (e.target.dataset?.now !== undefined) e.target.form.requestSubmit(); });
 /** Filters apply as soon as one changes. */
 addEventListener("change", (e) => { const f = e.target.closest?.("[data-filters]"); if (f && e.target.name && e.target.name !== "q") f.requestSubmit(); });
 
@@ -157,6 +161,18 @@ function versionForm(root) {
 }
 
 // ---------------------------------------------------------------- single pages
+
+/** Your projects: pick some, change them together. Shift picks everything in between. */
+function bulk(root) {
+  const form = $("#bulk", root), boxes = $$("[data-pick]", root);
+  if (!form) return;
+  let last = null;
+  const mark = () => { const n = boxes.filter((b) => b.checked).length; $("[data-picked]", form).textContent = `${n} picked`; form.classList.toggle("open", n > 0); };
+  for (const b of boxes) b.addEventListener("click", (e) => { const i = boxes.indexOf(b); if (e.shiftKey && last !== null) for (const x of boxes.slice(Math.min(i, last), Math.max(i, last) + 1)) x.checked = b.checked; last = i; mark(); });
+  $("[data-pick-all]", form).addEventListener("click", () => { for (const b of boxes) b.checked = true; mark(); });
+  $("[data-pick-none]", form).addEventListener("click", () => { for (const b of boxes) b.checked = false; mark(); });
+  mark();
+}
 
 function editors(root) {
   for (const ed of $$("[data-editor]", root)) {

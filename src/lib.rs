@@ -1,10 +1,12 @@
 //! Fetch, as a Cloudflare Worker. The parts that don't need Cloudflare are in core/.
 mod api;
 mod auth;
+mod auto;
 mod core;
 mod heavy;
 mod mcp;
 mod oauth;
+mod orgs;
 mod projects;
 mod remote;
 mod web;
@@ -25,6 +27,8 @@ async fn scheduled(e: ScheduledEvent, env: Env, _: ScheduleContext) {
     let c = match Core::new(env) { Ok(c) => c, Err(Oops::Bug(m)) => return console_error!("timer: {m}"), Err(_) => return };
     if e.cron() == "17 3 * * *" { return log("nightly", projects::nightly(&c).await) }
     log("imports", remote::run_imports(&c, 3).await);
+    // Its own object, because reading releases and files takes longer than a timer gets.
+    log("releases", c.ask::<bool>("sync", "sync", &"").await.map(|_| ()));
     log("trends", projects::trends(&c).await);
     log("hashes", projects::missing_hashes(&c).await);
 }
