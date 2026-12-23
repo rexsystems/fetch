@@ -19,7 +19,7 @@ pub fn warm_up() {
     let look = ui::Look::default();
     let draw = |body| { std::hint::black_box(ui::layout(&look, ui::Meta { title: "A", path: "/", about: "A", ..Default::default() }, body)); };
     let Some(p) = list.first() else { return };
-    draw(pages::home(pages::Home { lead: Some(p), download: None, fresh: &list, popular: &list, trending: &list, tags: &tags, known: &known, counts: &[], signed_in: false, base: "" }));
+    draw(pages::home(pages::Home { lead: Some(p), download: None, fresh: &list, popular: &list, chest: &list, trending: &list, tags: &tags, known: &known, counts: &[], signed_in: false, base: "" }));
     draw(pages::discover(&Search { kind: Some(Kind::Plugin), ..Default::default() }, &Hits { list: list.clone(), total: 2, page: 1, pages: 2 }, &tags, &known, true));
     draw(project::page(project::Page { p, versions: &[], shots: &[], tags: &tags["a"], known: &known, user: None, following: false, tab: project::Tab::About, version: None, lists: &[], more: &list, alike: &list, members: &[], needs: &[], notes: &[] }));
     draw(account::auth(account::Auth::Login, "", "", "a"));

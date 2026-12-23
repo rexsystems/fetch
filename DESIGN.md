@@ -1,20 +1,20 @@
 # Fetch: design direction
 
-**Reading this as:** a download library for people who run Minecraft servers, in the voice of a big, serious dog who brings things back. Dial: ENERGY 3 / RHYTHM 3 / MOTION 3.
+**Reading this as:** a chest full of free things for people who run Minecraft servers. Dial: ENERGY 3 / RHYTHM 3 / MOTION 2.
 
-## Who it belongs to
+## The chest
 
-Fetch is named after what Rex does. Rex is the RexSystems dog. He is drawn as pixel art, with the shapes traced by hand over a photo of him: the white blaze, the black ears, the tan marks above tired eyes, the freckled muzzle. He appears where something is brought back or can't be found: the front page, empty results, and missing pages. Nowhere else, so he keeps his weight.
+The front page opens on a chest: six by four slots with real projects in them, the way someone who plays sees their things every day. It isn't a picture. Every slot is a link, pointing at one says what it is, and typing in the search next to it dims the ones that don't fit. The last slot is for something of yours. There is no mascot and no illustration, because the projects' own icons are better than anything we'd draw next to them.
 
-`tools/rex.py` draws him in layers and packs them for `web/rex.js`. He is 144 by 152 pixels and always shown at a whole-number size, so his pixels stay square.
+The same slots, empty, stand on pages with nothing on them: no results, no lists, a missing page.
 
 ## Color, and why
 
-Dogs see blue and yellow. The palette is what Rex sees.
+A blue ground, and one yellow thing you can't miss.
 
 | Name | Light | Dark | Used for |
 |---|---|---|---|
-| Collar blue | `#2a4fd0` | `#3f63e6` | The hero, main buttons |
+| Deep blue | `#2a4fd0` | `#3f63e6` | The hero, main buttons |
 | Night navy | `#18213f` | `#0e1430` | Text, the category band, the footer |
 | Ball yellow | `#f7ce2e` | same | The one accent: the ball, the current tab, "Made with AI" |
 | Fog | `#eef1f9` | `#131a33` | The ground |
@@ -23,12 +23,12 @@ Red only means "blocked" or "deletes something". Nothing else gets a color.
 
 ## Type, and why
 
-- **Gabarito** for headings and controls. Round and heavy, like a name stamped on a dog tag.
+- **Gabarito** for headings and controls. Round and heavy, so names hold up at the size of a slot.
 - **Atkinson Hyperlegible Next** for text. Version numbers and hashes are the content here, and it keeps `1`, `l`, `0` and `O` apart.
 
 ## Motif
 
-Everything is pixels. Every icon is drawn on a 10 by 10 grid in `core/src/views/icons.rs`, like the items in the game, and so is the ball. Things you pick (cards, slots, panels) sit in a pixel frame whose corners step in by one.
+Everything is pixels. Every icon is drawn on a 10 by 10 grid in `core/src/views/icons.rs`, like the items in the game, and so is the ball in the logo. Things you pick (cards, slots, panels) sit in a pixel frame whose corners step in by one.
 
 **The hotbar** says which page you are on: slots in a frame, and the one you hold is yellow and sticks out. It is used on a project (About, Versions, Changes, Gallery), where it stays in reach while you scroll, and for page numbers under long lists.
 
@@ -36,8 +36,9 @@ Everything is pixels. Every icon is drawn on a 10 by 10 grid in `core/src/views/
 
 ## Layout
 
-- The front page changes shape at every section: Rex, one lead project with a tight list beside it, a dark band of categories, cards, a yellow band about AI, then plain rows.
-- Projects are cards, because people recognise a plugin by its icon. The whole card is the link. A list view is there for comparing downloads and versions down a column, and the choice is remembered.
+- The front page changes shape at every section: the chest, one big card with six small ones beside it, a dark band of categories, cards, and a yellow band about AI.
+- Projects are cards everywhere, also on your own pages and for moderators, because people recognise a plugin by its icon. A card doesn't repeat what the page already says: on someone's profile it leaves out their name. The Minecraft version comes before the loaders, so a narrow card cuts off the less important half. The whole card is the link. A list view is there for comparing downloads and versions down a column, and the choice is remembered.
+- Only a link in the middle of a sentence is underlined. In a card, a menu, a heading row or the footer, its place and weight already say it can be pressed, and the line comes when you point at it.
 - Radius: 14px for things you type in or press hardest, 8px for small controls, 4px for labels. Anything in a pixel frame has none.
 - One shadow, only for what floats over the page: menus, suggestions, messages and dialogs.
 
@@ -64,12 +65,11 @@ Something has to change on the screen the moment you press.
 
 ## Motion
 
-- The ball flies into Rex's mouth when you search. It confirms the search was sent. Press the ball and he brings it back.
-- Rex moves when you do: he watches the pointer, tilts his head while you type, and likes being petted. He greets you for about four seconds, then sits still until you do something. He stops when he is off screen.
+- In the chest, slots light up under the pointer and dim while you type. Nothing in it moves on its own.
 - The yellow slot slides to the tab you opened, where the browser supports it.
 - A thin bar runs along the top while a page loads. A button that is working shows three pixels filling up.
 - Menus and dialogs open in 120ms so you see where they came from.
-- Nothing loops on its own. With `prefers-reduced-motion`, Rex is a still picture and everything else stops too.
+- Nothing loops on its own. With `prefers-reduced-motion`, everything stops.
 
 ## Words
 

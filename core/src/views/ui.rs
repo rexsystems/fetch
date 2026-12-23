@@ -63,12 +63,14 @@ pub fn works_text(loaders: &[String], games: &[String], known: &[String], max: u
 }
 #[inline(never)]
 pub fn works(t: Option<&Tags>, known: &[String], max: usize) -> Markup {
-    let s = t.map(|t| works_text(&t.loader, &t.game, known, max)).unwrap_or_default();
-    html! { @if !s.is_empty() { p.works { (s) } } }
+    // The Minecraft version comes first, because a narrow card cuts off the end.
+    let (g, l) = t.map(|t| (works_text(&[], &t.game, known, max), works_text(&t.loader, &[], known, max))).unwrap_or_default();
+    html! { @if !g.is_empty() || !l.is_empty() { p.works { @if !g.is_empty() { b { (g) } " " } (l) } } }
 }
 pub fn category_tag(k: Kind, c: &str) -> Markup { html! { (icon(c, 10)) (k.category(c).unwrap_or(c)) } }
 
-pub struct Row<'a> { pub tags: Option<&'a Tags>, pub known: &'a [String], pub show_kind: bool, pub h2: bool, pub action: Option<Markup> }
+/// `whose` is the owner a card leaves out, because the page already says it.
+pub struct Row<'a> { pub tags: Option<&'a Tags>, pub known: &'a [String], pub show_kind: bool, pub h2: bool, pub whose: &'a str, pub action: Option<Markup> }
 #[inline(never)]
 pub fn project_row(p: &Project, r: Row) -> Markup {
     let title = html! { a.cover href=(p.url()) data-project { (p.title) } };
@@ -76,11 +78,11 @@ pub fn project_row(p: &Project, r: Row) -> Markup {
         (art(p, false)) (project_icon(p, Pic::M, false))
         div.row-main {
             @if r.h2 { h2 { (title) } } @else { h3 { (title) } }
-            p.by { "by " a href={ "/user/" (p.owner) } { (p.owner) } }
+            @let by = r.whose != p.owner_id;
+            p.by { @if r.show_kind || !by { (icon(p.kind.id(), 20)) @if by { span.sr { (p.kind.one()) " " } } @else { (p.kind.one()) } } @if by { "by " a href={ "/user/" (p.owner) } { (p.owner) } } }
             p.sum { (p.summary) }
             div.tags {
                 (ai_tag(p))
-                @if r.show_kind { span.tag { (icon(p.kind.id(), 10)) (p.kind.one()) } }
                 @for c in r.tags.map(|t| &t.category[..]).unwrap_or(&[]) { span.tag { (category_tag(p.kind, c)) } }
             }
             (works(r.tags, r.known, 2))
@@ -89,8 +91,8 @@ pub fn project_row(p: &Project, r: Row) -> Markup {
     } }
 }
 #[inline(never)]
-pub fn rows(list: &[Project], tags: &TagMap, known: &[String], cards: bool, show_kind: bool, h2: bool) -> Markup {
-    html! { ul class=(if cards { "rows cards" } else { "rows" }) data-rows { @for p in list { (project_row(p, Row { tags: tags.get(&p.id), known, show_kind, h2, action: None })) } } }
+pub fn rows(list: &[Project], tags: &TagMap, known: &[String], cards: bool, show_kind: bool, h2: bool, whose: &str) -> Markup {
+    html! { ul class=(if cards { "rows cards" } else { "rows" }) data-rows { @for p in list { (project_row(p, Row { tags: tags.get(&p.id), known, show_kind, h2, whose, action: None })) } } }
 }
 
 pub fn copy(text: &str) -> Markup { html! { span.copy { code { (text) } button.btn.small type="button" data-copy=(text) { (i("copy")) span aria-live="polite" { "Copy" } } } } }
@@ -107,13 +109,27 @@ pub fn select<'a>(id: &str, name: &str, options: impl IntoIterator<Item = (&'a s
 pub fn check(name: &str, value: &str, on: bool, body: Markup) -> Markup { html! { label.check { input type="checkbox" name=(name) value=(value) checked[on]; (body) } } }
 pub fn radio(name: &str, value: &str, on: bool, body: Markup) -> Markup { html! { label.check { input type="radio" name=(name) value=(value) checked[on] required; (body) } } }
 
-/// Rex himself. The picture sits still; public/rex.js wakes him up.
+/// Six by four slots, like the chest you'd open in the game, with real projects in them. Typing in the search next to it
+/// lights up the ones that fit (web/chest.js).
 #[inline(never)]
-pub fn rex(mood: &str) -> Markup {
-    html! { button.rex type="button" data-rex=(mood) aria-label="Rex, a big brown and white dog. Pet him" { img src="/img/rex.png" alt="" width="144" height="152" fetchpriority=[(mood == "hero").then_some("high")]; } }
+pub fn chest(list: &[Project], total: i64) -> Markup {
+    let shown = list.len().min(23);
+    html! { div.chest data-chest {
+        p.chest-name aria-hidden="true" data-say { b { "Chest" } span { (plural(total, "project")) } }
+        ul.slots aria-label="Projects in the chest" {
+            @for p in &list[..shown] { li { a.slot href=(p.url()) data-project data-name=(p.title) data-about=(p.summary) aria-label=(p.title) { (project_icon(p, Pic::M, true)) } } }
+            @for _ in shown..23 { li aria-hidden="true" { span.slot {} } }
+            li { a.slot.slot-add href="/new" data-name="Yours" data-about="Put something of your own in here." aria-label="Add your own project" { (icon("plus", 30)) } }
+        }
+    } }
 }
-/// Rex turns up when something can't be found.
-pub fn lost(title: &str, body: Markup) -> Markup { html! { div.lost { (rex("lost")) div { h2 { (title) } (body) } } } }
+/// What a page shows when there's nothing on it: an empty row of the chest, and what to do about it.
+#[inline(never)]
+pub fn empty(title: &str, body: Markup) -> Markup { html! { div.empty { (no_slots()) div { h2 { (title) } (body) } } } }
+pub fn no_slots() -> Markup { html! { div.slots.slots-none aria-hidden="true" { @for _ in 0..3 { span.slot {} } } } }
+/// A small card: the picture, the name and when it changed.
+#[inline(never)]
+pub fn mini(p: &Project) -> Markup { html! { li.mini { (project_icon(p, Pic::M, false)) div { a.cover href=(p.url()) data-project { (p.title) } p { (ago(p.updated_at)) } } } } }
 #[inline(never)]
 pub fn dialog(id: &str, title: &str, body: Markup) -> Markup {
     html! { dialog id=(id) aria-labelledby={ (id) "-t" } {
@@ -217,11 +233,10 @@ pub fn layout(l: &Look, m: Meta, body: Markup) -> String {
                 }
                 footer.bottom { div.wrap.bottom-in {
                     a.logo href="/" { (ball(42)) "Fetch" }
-                    nav aria-label="Footer" {
-                        p { "Find " @for (n, k) in KINDS.iter().enumerate() { @if n > 0 { (if n == 5 { " and " } else { ", " }) } a href=(k.path()) { (k.many().to_lowercase()) } } "." }
-                        p { "Bring your own: " a href="/new" { "start a project" } ", " a href="/import" { "import from GitHub" } ", " a href="/connect" { "connect your AI" } " or " a href="/api" { "use the API" } "." }
-                        p { "Run a server? " a href="/check" { "See what's outdated on it" } "." }
-                        p { "Read " a href="/rules" { "the rules" } ", " a href="/privacy" { "what we keep about you" } " and " a href="https://github.com/rexsystems/fetch" { "the source code" } "." }
+                    nav.foot aria-label="Footer" {
+                        div { h2 { "Find" } ul { @for k in KINDS { li { a href=(k.path()) { (k.many()) } } } } }
+                        div { h2 { "Publish" } ul { li { a href="/new" { "Start a project" } } li { a href="/import" { "Import from GitHub" } } li { a href="/connect" { "Connect your AI" } } li { a href="/api" { "API" } } } }
+                        div { h2 { "Fetch" } ul { li { a href="/check" { "Check your server" } } li { a href="/rules" { "Rules" } } li { a href="/privacy" { "Privacy" } } li { a href="https://github.com/rexsystems/fetch" { "Source code" } } } }
                     }
                     p.legal { "Made by " a href="https://rexsystems.me" { "RexSystems" } ". Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft." }
                 } }

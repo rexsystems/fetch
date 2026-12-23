@@ -114,7 +114,7 @@ pub fn manage(m: Manage) -> Markup {
                     (copy(&format!("[![Downloads]({0}/badge/{1}/downloads.svg)]({0}{2})", m.base, p.slug, p.url())))
                     p { "Release from GitHub Actions or any script with one request, using an " a href="/settings/keys" { "API key" } ":" }
                     pre.code tabindex="0" { "curl -T build/" (p.slug) (p.kind.ext()) " \\\n  -H \"Authorization: Bearer $FETCH_KEY\" \\\n  \"" (m.base) "/api/v1/project/" (p.slug) "/release?number=1.2.0&publish=1\"" }
-                    p { a href="/api#release" { "How releases work" } }
+                    p { a.go href="/api#release" { "How releases work" } }
                 }
                 section.danger id="remove" { h2 { "Remove" }
                     @if !p.open() { form method="post" action={ (at) "/withdraw" } { p { "Make it a private draft again. People can't download it until you publish it again." } button.btn type="submit" { "Make private" } } }
@@ -233,9 +233,13 @@ pub fn day_chart(days: &[Day]) -> Markup {
 
 #[inline(never)]
 fn mine(list: &[&Project], me: &str) -> Markup {
-    html! { ul.rows.picks { @for p in list { li.row { label.row-pick { input type="checkbox" name="project" value=(p.id) form="bulk" data-pick; span.sr { "Pick " (p.title) } } (project_icon(p, Pic::M, false)) div.row-main { h3 { a.cover href={ "/manage/" (p.id) } data-project { (p.title) } } @if p.owner_id != me { p.by { "by " (p.owner) } } p.sum { (p.summary) }
-        div.tags { (status_tag(&p.status)) @if p.pending.is_some() { span.tag.tag-review { "Your AI suggests changes" } } @if p.created_via == "mcp" && p.status == "draft" { span.tag { "Drafted by your AI" } } @if p.ai_stated == 0 { span.tag.tag-review { "Say if AI was used" } } (ai_tag(p)) @if !p.sync.is_empty() { span.tag { (icon("code", 10)) "From GitHub" } } } }
-        div.row-end { dl.stats { (stat("down", "Downloads", &count(p.downloads))) (stat("clock", "Updated", &ago(p.updated_at))) } } } } } }
+    html! { ul.rows.cards.picks { @for p in list { li.row {
+        (art(p, false)) (project_icon(p, Pic::M, false))
+        label.row-pick { input type="checkbox" name="project" value=(p.id) form="bulk" data-pick; span.sr { "Pick " (p.title) } }
+        div.row-main { h3 { a.cover href={ "/manage/" (p.id) } data-project { (p.title) } } p.by { (icon(p.kind.id(), 20)) (p.kind.one()) @if p.owner_id != me { " by " (p.owner) } } p.sum { (p.summary) }
+            div.tags { @if !p.public() { (status_tag(&p.status)) } @if p.pending.is_some() { span.tag.tag-review { "Your AI suggests changes" } } @if p.created_via == "mcp" && p.status == "draft" { span.tag { "Drafted by your AI" } } @if p.ai_stated == 0 { span.tag.tag-review { "Say if AI was used" } } (ai_tag(p)) @if !p.sync.is_empty() { span.tag { (icon("code", 10)) "From GitHub" } } } }
+        div.row-end { (stats(p)) }
+    } } } }
 }
 
 #[inline(never)]
@@ -244,13 +248,14 @@ pub fn dashboard(projects: &[Project], days: &[Day], orgs: &[Org], me: &User) ->
     let unstated = projects.iter().filter(|p| p.ai_stated == 0 && p.owner_id == me.id).count();
     html! { div.wrap.band {
         div.head-row { h1 { "Your projects" } div.buttons { a.btn href="/import" { "Import from GitHub" } a.btn.primary href="/new" { (i("plus")) "New project" } } }
-        @if projects.is_empty() { (lost("No projects yet", html! { p { "Start one, bring yours over from GitHub or Modrinth, or have your AI set it up." } div.buttons { a.btn.primary href="/new" { "New project" } a.btn href="/connect" { "Connect your AI" } } })) }
+        @if projects.is_empty() { (empty("No projects yet", html! { p { "Start one, bring yours over from GitHub or Modrinth, or have your AI set it up." } div.buttons { a.btn.primary href="/new" { "New project" } a.btn href="/connect" { "Connect your AI" } } })) }
         @else {
             @if unstated > 1 { form.panel.suggest-panel method="post" action="/ai-answer" { fieldset { legend { (unstated) " of your projects don't say if AI was used" } p.hint { "Answer for all of them at once. You can change any of them later on its own page." } div.buttons { @for (v, l) in [("none", "No AI in any"), ("assisted", "AI helped with them"), ("generated", "They're made with AI")] { button.btn name="ai" value=(v) type="submit" { (l) } } } } } }
-            section { h2 { "Downloads" } (day_chart(days)) }
+            @if projects.len() > 8 { div.searchbar.narrow-search { label.sr for="mine" { "Find one of your projects" } (i("search")) input id="mine" type="search" placeholder="Find one of yours" autocomplete="off" data-find; } }
             @if !open.is_empty() { section { h2 { "Needs you" } (mine(&open, &me.id)) } }
             @if !live.is_empty() { section { h2 { "Public" } (mine(&live, &me.id)) } }
             (bulk(orgs))
+            section { h2 { "Downloads" } (day_chart(days)) }
         }
     } }
 }

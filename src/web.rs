@@ -397,15 +397,16 @@ async fn people(cx: &mut Cx, seg: &[&str]) -> Res<Response> {
 async fn home(cx: &Cx) -> Res<Response> {
     let c = &cx.core;
     let list = |order: &str, n: u8| Ok::<_, Oops>(q!(c, format!("SELECT {CARD} FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.status = 'published' {order} LIMIT {n}")));
-    let r = c.batch(vec![list("ORDER BY p.downloads DESC, p.id", 9)?, list("ORDER BY p.updated_at DESC", 7)?, list("AND p.trend > 0 ORDER BY p.trend DESC, p.downloads DESC", 4)?]).await?;
+    let r = c.batch(vec![list("ORDER BY p.downloads DESC, p.id", 9)?, list("ORDER BY p.updated_at DESC", 7)?, list("AND p.trend > 0 ORDER BY p.trend DESC, p.downloads DESC", 4)?, list("ORDER BY p.icon_key IS NULL, p.downloads DESC, p.updated_at DESC", 23)?]).await?;
     let (top, new, trending): (Vec<Project>, Vec<Project>, Vec<Project>) = (r[0].results()?, r[1].results()?, r[2].results()?);
+    let chest: Vec<Project> = r[3].results()?;
     let (known, n) = (games(c).await?, counts(c).await?);
     let lead = top.first();
     let ids: Vec<&str> = top.iter().chain(&trending).map(|p| &p.id[..]).collect();
     let r = c.batch(vec![tags_query(c, &ids)?, versions_query(c, lead.map_or("", |p| &p.id), false)?]).await?;
     let v: Vec<Version> = r[1].results()?;
     let fresh: Vec<Project> = new.iter().filter(|p| lead.is_none_or(|l| l.id != p.id)).take(6).cloned().collect();
-    page(cx, 200, Meta { title: "Fetch", path: "/", home: true, ..Default::default() }, pages::home(pages::Home { lead, download: v.iter().find(|v| v.channel == "release" && v.file_id.is_some()).or(v.iter().find(|v| v.file_id.is_some())), fresh: &fresh, popular: top.get(1..).unwrap_or(&[]), trending: &trending, tags: &tag_map(r[0].results()?), known: &known, counts: &n, signed_in: cx.user.is_some(), base: &c.base }))
+    page(cx, 200, Meta { title: "Fetch", path: "/", home: true, ..Default::default() }, pages::home(pages::Home { lead, download: v.iter().find(|v| v.channel == "release" && v.file_id.is_some()).or(v.iter().find(|v| v.file_id.is_some())), fresh: &fresh, chest: &chest, popular: top.get(1..).unwrap_or(&[]), trending: &trending, tags: &tag_map(r[0].results()?), known: &known, counts: &n, signed_in: cx.user.is_some(), base: &c.base }))
 }
 
 async fn show_project(cx: &Cx, kind: &str, slug: &str, rest: &[&str]) -> Res<Response> {

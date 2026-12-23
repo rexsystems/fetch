@@ -1,12 +1,12 @@
 //! Pages for finding things.
-use super::icons::{ball, i, icon};
+use super::icons::{i, icon};
 use super::ui::*;
 use crate::catalog::*;
 use crate::model::*;
 use crate::util::*;
 use maud::{Markup, html};
 
-pub struct Home<'a> { pub lead: Option<&'a Project>, pub download: Option<&'a Version>, pub fresh: &'a [Project], pub popular: &'a [Project], pub trending: &'a [Project], pub tags: &'a TagMap, pub known: &'a [String], pub counts: &'a [Counted], pub signed_in: bool, pub base: &'a str }
+pub struct Home<'a> { pub lead: Option<&'a Project>, pub download: Option<&'a Version>, pub fresh: &'a [Project], pub popular: &'a [Project], pub chest: &'a [Project], pub trending: &'a [Project], pub tags: &'a TagMap, pub known: &'a [String], pub counts: &'a [Counted], pub signed_in: bool, pub base: &'a str }
 
 #[inline(never)]
 pub fn home(h: Home) -> Markup {
@@ -14,54 +14,52 @@ pub fn home(h: Home) -> Markup {
     let cats: Vec<&Counted> = h.counts.iter().filter(|c| !c.value.is_empty()).take(18).collect();
     html! {
         section.hero {
-            div.wrap.hero-copy {
-                h1 { "What should we fetch?" }
-                p { "Free plugins, mods, packs and shaders for Minecraft. Rex brings the file. You can see if AI helped make it." }
-                form.throw-form action="/search" role="search" data-throw {
-                    label.sr for="q" { "Search every project" }
-                    button.throw-ball type="button" aria-label="Throw the ball to Rex" { (ball(42)) }
-                    (search_box("q", "homes, crates, death graves"))
-                    button type="submit" { "Search" }
+            div.wrap.hero-in {
+                div.hero-copy {
+                    h1 { "What should we fetch?" }
+                    p { "Free plugins, mods, packs and shaders for Minecraft. Every one says if AI helped make it." }
+                    form.big-search action="/search" role="search" {
+                        label.sr for="q" { "Search every project" }
+                        (i("search")) (search_box("q", "homes, crates, death graves"))
+                        button type="submit" { "Search" }
+                    }
+                    @if cats.len() > 1 { ul.quick aria-label="Popular categories" { @for c in cats.iter().take(5) { li { a href={ (c.kind.path()) "?c=" (c.value) } { (icon(&c.value, 20)) (c.kind.category(&c.value).unwrap_or(&c.value)) } } } } }
                 }
-                @if cats.len() > 1 { p.hero-links { "Or go straight to " @for (n, c) in cats.iter().take(4).enumerate() { @if n > 0 { (if n == cats.len().min(4) - 1 { " or " } else { ", " }) } a href={ (c.kind.path()) "?c=" (c.value) } { (c.kind.category(&c.value).unwrap_or(&c.value).to_lowercase()) } } "." } }
+                (chest(h.chest, kinds.iter().map(|k| k.1).sum()))
             }
-            div.hero-stage { div.wrap { (rex("hero")) } }
         }
         @if let Some(p) = h.lead {
+            section.wrap.kinds aria-label="Kinds of project" { ul { @for (k, n) in &kinds { li { a href=(k.path()) { (icon(k.id(), 40)) span { b { (k.many()) } (if *n == 0 { "Be the first".into() } else { plural(*n, "project") }) } } } } } }
             section.wrap.lead {
-                div.lead-main {
-                    (project_icon(p, Pic::Xl, true))
-                    div {
+                div.lead-main { (art(p, true)) (project_icon(p, Pic::Xl, true))
+                    div.lead-text {
                         h2 { a href=(p.url()) data-project { (p.title) } }
                         p.lead-sum { (p.summary) }
                         (works(h.tags.get(&p.id), h.known, 3))
-                        div.buttons { @if let Some(v) = h.download { a.btn.primary.big href=(v.dl()) download data-dl { (i("down")) "Download " (if v.number.len() > 14 { "it" } else { &v.number }) } } a.btn.big href=(p.url()) data-project { "Read about it" } }
                         (stats(p))
+                        div.buttons { @if let Some(v) = h.download { a.btn.primary.big href=(v.dl()) download data-dl { (i("down")) "Download " (if v.number.len() > 14 { "it" } else { &v.number }) } } a.btn.big href=(p.url()) data-project { "Read about it" } }
                     }
                 }
                 div.lead-side {
-                    h2 { "Just updated" }
-                    ol { @for p in h.fresh { li { (project_icon(p, Pic::S, false)) a href=(p.url()) data-project { (p.title) } span { (ago(p.updated_at)) } } } }
-                    a href="/search?sort=updated" { "See every update" }
+                    div.head-row { h2 { "Just updated" } a href="/search?sort=updated" { "All updates" } }
+                    ul.minis { @for p in h.fresh { (mini(p)) } }
                 }
             }
-            section.wrap.kinds aria-label="Kinds of project" { ul { @for (k, n) in &kinds { li { a href=(k.path()) { (icon(k.id(), 40)) span { b { (k.many()) } (if *n == 0 { "Yours could be first".into() } else { plural(*n, "project") }) } } } } } }
-            @if h.trending.len() >= 4 { section.wrap.band { div.head-row { h2 { "Picking up this week" } a href="/search?sort=trending" { "See what's trending" } } (rows(h.trending, h.tags, h.known, true, true, false)) } }
+            @if h.trending.len() >= 4 { section.wrap.band { div.head-row { h2 { "Picking up this week" } a href="/search?sort=trending" { "All trending" } } (rows(h.trending, h.tags, h.known, true, true, false, "")) } }
             section.wall { div.wrap {
-                h2 { "What does your server need?" }
-                p { "Already running one? " a href="/check" { "See which of its files are outdated" } "." }
+                div.head-row { h2 { "What does your server need?" } a.btn href="/check" { (i("shield")) "Check what's outdated" } }
                 ul { @for c in &cats { li { a href={ (c.kind.path()) "?c=" (c.value) } { (icon(&c.value, 40)) span { (c.kind.category(&c.value).unwrap_or(&c.value)) } b { (c.n) span.sr { (if c.n == 1 { " project" } else { " projects" }) } } } } } }
             } }
-            section.wrap.band { div.head-row { h2 { (if h.popular.first().is_some_and(|p| p.downloads > 0) { "Most downloaded" } else { "More on the shelf" }) } a href="/search?sort=downloads" { "All projects" } } (rows(h.popular, h.tags, h.known, true, true, false)) }
+            section.wrap.band { div.head-row { h2 { (if h.popular.first().is_some_and(|p| p.downloads > 0) { "Most downloaded" } else { "More on the shelf" }) } a href="/search?sort=downloads" { "All projects" } } (rows(h.popular, h.tags, h.known, true, true, false, "")) }
         } @else {
-            section.wrap.band { (lost("Nothing to fetch yet", html! { p { "The first project on here could be yours." } a.btn.primary href=(if h.signed_in { "/new" } else { "/signup" }) data-hard { (if h.signed_in { "Create a project" } else { "Sign up and publish" }) } })) }
+            section.wrap.band { (empty("Nothing to fetch yet", html! { p { "The first project on here could be yours." } a.btn.primary href=(if h.signed_in { "/new" } else { "/signup" }) data-hard { (if h.signed_in { "Create a project" } else { "Sign up and publish" }) } })) }
         }
         section.ai-band { div.wrap.ai-in {
             div {
                 h2 { "Your AI does the paperwork. You press publish." }
                 p { "Fetch speaks MCP, so Claude and other assistants can set up a project for you: the page, the version, the file. Everything lands as a private draft." }
                 (copy(&format!("{}/mcp", h.base)))
-                p { a href="/connect" { "How to connect it" } }
+                a.btn href="/connect" { "How to connect it" }
             }
             figure {
                 blockquote { "Put my newest GitHub release on Fetch." }
@@ -73,12 +71,12 @@ pub fn home(h: Home) -> Markup {
             }
         } }
         section.wrap.band.checks {
-            h2 { "Every file gets sniffed first" }
-            dl {
+            h2 { "Every file gets checked first" }
+            dl.check-cards {
                 @for (ic, t, d) in [("close", "Known malware", "Blocked. It can't be published at all."), ("shield", "Risky code", "Starting programs, loading outside code, fixed webhooks. A moderator reads it before anyone can download it."),
                     ("user", "A new author", "The first project is always read by a person."), ("check", "Clean file, known author", "Goes public right away.")] { div { dt { (icon(ic, 30)) (t) } dd { (d) } } }
             }
-            p { "It catches a lot, not everything. " a href="/rules#checks" { "What the check looks for" } }
+            p { "It catches a lot, not everything. " a.go href="/rules#checks" { "What it looks for" } }
         }
     }
 }
@@ -141,9 +139,9 @@ pub fn discover(s: &Search, hits: &Hits, tags: &TagMap, known: &[String], cards:
                     div { label for="sort" { "Sort by" } (select("sort", "sort", SORTS.iter().copied(), if s.sort.is_empty() { "relevance" } else { &s.sort }))
                         span.view role="group" aria-label="View" { @for (v, l, ic) in [("cards", "Cards", "grid"), ("list", "List", "list")] { button.btn.square type="button" data-view=(v) aria-pressed=(if (v == "cards") == cards { "true" } else { "false" }) aria-label=(l) data-tip=(l) { (i(ic)) } } } }
                 }
-                @if !hits.list.is_empty() { (rows(&hits.list, tags, known, cards, s.kind.is_none(), true)) }
-                @else if !chips.is_empty() { (lost("Rex came back with nothing", html! { p { "No " (noun) " match all of that. Take off a filter, or try a shorter word." } a.btn href=(at) { "Clear all filters" } })) }
-                @else { (lost(&format!("No {noun} yet"), html! { p { "Got one? Publish it here, or let your AI build a first draft with you." } div.buttons { a.btn.primary href=(s.kind.map_or("/new".into(), |k| format!("/new?type={}", k.id()))) { "Create a project" } a.btn href="/connect" { "Connect your AI" } } })) }
+                @if !hits.list.is_empty() { (rows(&hits.list, tags, known, cards, s.kind.is_none(), true, "")) }
+                @else if !chips.is_empty() { (empty("Nothing matches", html! { p { "No " (noun) " match all of that. Take off a filter, or try a shorter word." } a.btn href=(at) { "Clear all filters" } })) }
+                @else { (empty(&format!("No {noun} yet"), html! { p { "Got one? Publish it here, or let your AI build a first draft with you." } div.buttons { a.btn.primary href=(s.kind.map_or("/new".into(), |k| format!("/new?type={}", k.id()))) { "Create a project" } a.btn href="/connect" { "Connect your AI" } } })) }
                 (pager(hits.page, hits.pages, |n| format!("{at}{}", query(s, n))))
             }
         }
@@ -176,7 +174,7 @@ pub fn user_page(who: &User, projects: &[Project], lists: &[Collection], tags: &
             @if !people.is_empty() { section { h2 { "People" } ul.faces { @for x in people.iter().filter(|x| x.accepted == 1) { li { a href={ "/user/" (x.username) } { (avatar(&x.username, x.avatar_key.as_deref(), Pic::S)) span { (x.username) } } } } } } }
             @if orgs.iter().any(|o| o.accepted == 1) { section { h2 { "Organizations" } ul.faces { @for x in orgs.iter().filter(|x| x.accepted == 1) { li { a href={ "/user/" (x.username) } { (avatar(&x.username, x.avatar_key.as_deref(), Pic::S)) span { (x.username) } } } } } } }
             @if !lists.is_empty() { section { h2 { "Lists" } (collection_links(lists)) } }
-            section { h2 { "Projects" } @if projects.is_empty() { p.muted { "No public projects yet." } } @else { (rows(projects, tags, known, true, true, false)) } }
+            section { h2 { "Projects" } @if projects.is_empty() { p.muted { "No public projects yet." } } @else { (rows(projects, tags, known, true, true, false, &who.id)) } }
         }
     }
 }
@@ -186,8 +184,8 @@ pub fn list_page(c: &Collection, projects: &[Project], tags: &TagMap, known: &[S
     html! {
         (page_head("save", &c.name, html! { (if c.about.is_empty() { "A list" } else { &c.about }) " by " a href={ "/user/" (c.owner) } { (c.owner) } (if c.public == 1 { "" } else { ". Only you can see it." }) }, html! { @if me { button.btn type="button" data-dialog="edit-list" { "Edit list" } } }))
         div.wrap.band {
-            @if projects.is_empty() { (lost("This list is empty", html! { p { (if me { "Open a project and press the bookmark to add it." } else { "Nothing has been added yet." }) } a.btn href="/plugins" { "Look at plugins" } })) }
-            @else { ul.rows.cards data-rows { @for p in projects { (project_row(p, Row { tags: tags.get(&p.id), known, show_kind: true, h2: true, action: me.then(|| html! { form method="post" action={ "/list/" (c.id) "/remove" } data-gone="li" { input type="hidden" name="project" value=(p.id); button.btn.small type="submit" { "Take off" } } }) })) } } }
+            @if projects.is_empty() { (empty("This list is empty", html! { p { (if me { "Open a project and press the bookmark to add it." } else { "Nothing has been added yet." }) } a.btn href="/plugins" { "Look at plugins" } })) }
+            @else { ul.rows.cards data-rows { @for p in projects { (project_row(p, Row { tags: tags.get(&p.id), known, show_kind: true, h2: true, whose: "", action: me.then(|| html! { form method="post" action={ "/list/" (c.id) "/remove" } data-gone="li" { input type="hidden" name="project" value=(p.id); button.btn.small type="submit" { "Take off" } } }) })) } } }
         }
         @if me { (dialog("edit-list", "Edit list", html! {
             form.stack method="post" action={ "/list/" (c.id) } { (field("Name", "ln", "", html! { input id="ln" name="name" required minlength="2" maxlength="60" value=(c.name); })) (field("What it's for", "la", "", html! { textarea id="la" name="about" rows="3" maxlength="300" { (c.about) } })) (check("public", "1", c.public == 1, html! { span { "Anyone can see it" } })) button.btn.primary type="submit" { "Save list" } }
@@ -199,13 +197,13 @@ pub fn list_page(c: &Collection, projects: &[Project], tags: &TagMap, known: &[S
 #[inline(never)]
 pub fn following(projects: &[Project], tags: &TagMap, known: &[String]) -> Markup {
     html! { (page_head("heart", "Following", html! { "You get a notification when one of these has a new version." }, html! {}))
-        div.wrap.band { @if projects.is_empty() { (lost("You aren't following anything", html! { p { "Press Follow on a project to hear about new versions." } a.btn href="/plugins" { "Look at plugins" } })) } @else { (rows(projects, tags, known, true, true, true)) } } }
+        div.wrap.band { @if projects.is_empty() { (empty("You aren't following anything", html! { p { "Press Follow on a project to hear about new versions." } a.btn href="/plugins" { "Look at plugins" } })) } @else { (rows(projects, tags, known, true, true, true, "")) } } }
 }
 
 #[inline(never)]
 pub fn lists(lists: &[Collection]) -> Markup {
     html! { (page_head("save", "Your lists", html! { "Keep the plugins for a server together, or share a set with friends." }, html! { button.btn.primary type="button" data-dialog="new-list-d" { (i("plus")) "New list" } }))
-        div.wrap.band { @if lists.is_empty() { (lost("No lists yet", html! { p { "Make one here, or press the bookmark on any project." } })) } @else { (collection_links(lists)) } }
+        div.wrap.band { @if lists.is_empty() { (empty("No lists yet", html! { p { "Make one here, or press the bookmark on any project." } })) } @else { (collection_links(lists)) } }
         (dialog("new-list-d", "New list", html! { form.stack method="post" action="/lists" { (field("Name", "nl", "", html! { input id="nl" name="name" required minlength="2" maxlength="60" placeholder="For my survival server"; })) (field("What it's for (optional)", "nla", "", html! { textarea id="nla" name="about" rows="3" maxlength="300" {} })) (check("public", "1", true, html! { span { "Anyone can see it" } })) button.btn.primary type="submit" { "Create list" } } }))
     }
 }
@@ -214,12 +212,12 @@ pub fn lists(lists: &[Collection]) -> Markup {
 pub fn notifications(items: &[Note]) -> Markup {
     let ic = |k: &str| match k { "version" => "down", "approved" => "check", "changes" => "flag", "suggestion" => "link", "invite" => "team", _ => "bell" };
     html! { (page_head("bell", "Notifications", html! { "New versions of what you follow, and news about your own projects." }, html! {}))
-        div.wrap.band { @if items.is_empty() { (lost("Nothing new", html! { p { "Follow a few projects and their updates show up here." } a.btn href="/plugins" { "Look at plugins" } })) }
+        div.wrap.band { @if items.is_empty() { (empty("Nothing new", html! { p { "Follow a few projects and their updates show up here." } a.btn href="/plugins" { "Look at plugins" } })) }
             @else { ul.news { @for n in items { li class=[(n.seen == 0).then_some("fresh")] { a href=(n.url) { (icon(ic(&n.kind), 30)) span { b { (n.title) } (n.body) } time datetime=(iso(n.created_at)) { (ago(n.created_at)) } } } } } } } }
 }
 
 #[inline(never)]
 pub fn error_page(status: u16, msg: &str) -> Markup {
-    let title = match status { 404 => "Rex couldn't find that", 500.. => "Something broke", _ => "That didn't work" };
-    html! { div.wrap.band.error-page { div.lost { (rex("lost")) div { h1 { (title) } p { (msg) } div.buttons { a.btn.primary href="/" { "Go to the front page" } a.btn href="/search" { "Search instead" } } } } } }
+    let title = match status { 404 => "This slot is empty", 500.. => "Something broke", _ => "That didn't work" };
+    html! { div.wrap.band.error-page { div.empty { (no_slots()) div { h1 { (title) } p { (msg) } div.buttons { a.btn.primary href="/" { "Go to the front page" } a.btn href="/search" { "Search instead" } } } } } }
 }

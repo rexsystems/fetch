@@ -43,23 +43,23 @@ function skeleton(u, a) {
   const [first, slug] = u.pathname.split("/").filter(Boolean);
   if (slug && /^(plugin|mod|resourcepack|datapack|shader|modpack)$/.test(first)) {
     // The card you pressed already has the name, the summary and the picture.
-    const from = a?.closest(".row, .lead-main, .lead-side li, .needs li") ?? $(".project-band");
-    const pic = from?.querySelector(".pic")?.cloneNode(true), art = from?.querySelector(".art")?.cloneNode(true), title = a?.textContent && a.hasAttribute("data-project") && a.textContent !== "Read about it" ? a.textContent : from?.querySelector("h2, h3")?.textContent;
+    const from = a?.closest(".row, .lead-main, .mini, .needs li, .chest li") ?? $(".project-band");
+    const pic = from?.querySelector(".pic")?.cloneNode(true), art = from?.querySelector(".art")?.cloneNode(true), title = a?.dataset.name ? a.dataset.name : a?.textContent && a.hasAttribute("data-project") && a.textContent !== "Read about it" ? a.textContent : from?.querySelector("h2, h3")?.textContent;
     if (pic) { pic.className = pic.className.replace(/pic-(s|m|l)\b/, "pic-xl"); pic.removeAttribute("loading"); }
     return el("div.waiting", { "aria-hidden": "true" },
       el("div.project-band", {}, art ?? null, el("div.wrap.project-head", {}, pic ?? el("span.pic.pic-xl.bone"),
-        el("div.project-name", {}, el("h1", {}, title || bone("14rem")), el("p.by", {}, from?.querySelector(".by")?.textContent || bone("7rem")), el("p.lead-sum", {}, from?.querySelector(".sum, .lead-sum")?.textContent || bone("80%")), el("div.tags", {}, bone("5rem", "1.8em"), bone("4rem", "1.8em"))),
+        el("div.project-name", {}, el("h1", {}, title || bone("14rem")), el("p.by", {}, from?.querySelector(".by")?.textContent || bone("7rem")), el("p.lead-sum", {}, from?.querySelector(".sum, .lead-sum")?.textContent || a?.dataset.about || bone("80%")), el("div.tags", {}, bone("5rem", "1.8em"), bone("4rem", "1.8em"))),
         el("div.project-actions", {}, bone("100%", "4.5rem"), bone("100%", "2.75rem")))),
       el("nav.wrap.tabs", {}, el("div.hotbar", {}, ["About", "Versions", "Changes"].map((t, i) => el("a", i ? {} : { "aria-current": "page" }, el("span", {}, t))))),
       el("div.wrap.project-body", {}, el("div.paper", {}, el("h2", {}, bone("40%")), lines(["100%", "94%", "97%", "60%"]), el("h2", {}, bone("30%")), lines(["96%", "88%", "45%"])), el("aside.facts", {}, lines(["50%", "90%", "40%", "80%", "60%"]))));
   }
   if (/^(plugins|mods|resource-packs|datapacks|shaders|modpacks|search)$/.test(first ?? "")) {
     // Same kind of page: the filters stay where they are, only the results are redrawn.
-    if ($("[data-results]") && u.pathname === location.pathname) { const r = $("[data-results] [data-rows], [data-results] .lost"); if (r) { r.replaceWith(size(cards(r.children.length > 3 ? Math.min(r.children.length, 24) : 9))); return "partly"; } }
+    if ($("[data-results]") && u.pathname === location.pathname) { const r = $("[data-results] [data-rows], [data-results] .empty"); if (r) { r.replaceWith(size(cards(r.children.length > 3 ? Math.min(r.children.length, 24) : 9))); return "partly"; } }
     return el("div.waiting", { "aria-hidden": "true" }, el("div.page-head", {}, el("div.wrap", {}, el("div", {}, el("h1", {}, a?.textContent?.length < 30 && a.closest("nav") ? a.textContent.trim() : bone("12rem")), el("p", {}, bone("60%"))))),
       el("div.wrap.discover", {}, el("div.filters", {}, lines(["60%", "80%", "70%", "75%", "65%", "80%", "60%", "72%"])), el("section", {}, bone("100%", "3.6rem"), el("div.listhead", {}, bone("7rem"), bone("14rem", "2.75rem")), cards())));
   }
-  if (!first) return el("div.waiting", { "aria-hidden": "true" }, el("section.hero", {}, el("div.wrap.hero-copy", {}, el("h1", {}, "What should we fetch?"))), el("div.wrap.band", {}, cards(4)));
+  if (!first) return el("div.waiting", { "aria-hidden": "true" }, el("section.hero", {}, el("div.wrap.hero-in", {}, el("div.hero-copy", {}, el("h1", {}, "What should we fetch?")), el("div.chest", {}, el("p.chest-name", {}, el("b", {}, "Chest")), el("ul.slots", {}, Array.from({ length: 24 }, () => el("li", {}, el("span.slot"))))))), el("div.wrap.band", {}, cards(4)));
   return el("div.waiting", { "aria-hidden": "true" }, el("div.wrap.band", {}, el("h1", {}, a?.textContent?.trim().length < 40 ? a.textContent.trim() : bone("16rem")), lines(["70%", "64%", "68%", "40%"]), cards(4)));
 }
 

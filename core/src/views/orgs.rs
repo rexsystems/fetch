@@ -55,7 +55,7 @@ pub fn check_page(known: &[String]) -> Markup {
                 p.hint { "Your files stay on your computer. Your browser works out a fingerprint of each one, and only that is looked up." }
                 noscript { p { "This page needs JavaScript, because the files are read in your browser." } }
             }
-            div data-check-out aria-live="polite" { (lost("Your list shows up here", html! { p { "What has a newer version comes first, with a link to it. Then what has nothing for your Minecraft version yet, and what we couldn't find." } })) }
+            div data-check-out aria-live="polite" { (empty("Your list shows up here", html! { p { "What has a newer version comes first, with a link to it. Then what has nothing for your Minecraft version yet, and what we couldn't find." } })) }
         }
     }
 }

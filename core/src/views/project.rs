@@ -108,8 +108,8 @@ pub fn page(d: Page) -> Markup {
             }
         }
         @if d.tab == Tab::About {
-            @if !d.alike.is_empty() { section.wrap.band { h2 { "Does something similar" } (rows(d.alike, &TagMap::new(), d.known, true, false, false)) } }
-            @if !d.more.is_empty() { section.wrap.band { h2 { "More from " (p.owner) } (rows(d.more, &TagMap::new(), d.known, true, false, false)) } }
+            @if !d.alike.is_empty() { section.wrap.band { h2 { "Does something similar" } (rows(d.alike, &TagMap::new(), d.known, true, false, false, "")) } }
+            @if !d.more.is_empty() { section.wrap.band { h2 { "More from " (p.owner) } (rows(d.more, &TagMap::new(), d.known, true, false, false, &p.owner_id)) } }
         }
         @if let Some(v) = latest { (get_dialog(&d, &public, v)) }
         @if d.user.is_some() && p.public() {

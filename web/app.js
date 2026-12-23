@@ -3,9 +3,8 @@ import { $, $$, cookie, el, icon, toast } from "./dom.js";
 import { busy, check, clearErrors, forms, send } from "./forms.js";
 import { forget, refresh, start, visit } from "./nav.js";
 import { closePick, picks } from "./pick.js";
+import { chest } from "./chest.js";
 import { palette, seen, suggests } from "./search.js";
-
-let rex;
 
 /** Runs for the first page and again for each one after it. */
 function page(root) {
@@ -30,9 +29,8 @@ function page(root) {
   if (narrow && matchMedia("(max-width: 62rem)").matches) narrow.open = false;
   clearTimeout(page.poll);
   if ($("[data-poll]", root)) page.poll = setTimeout(refresh, Number($("[data-poll]", root).dataset.poll) * 1000);
-  rex?.stop();
-  rex = null;
-  if ($("[data-rex]", root)) import("./rex.js").then((m) => (rex = m.start(document, visit))).catch(() => {});
+  chest(root);
+  find(root);
   for (const i of $$("img.pic, .gallery img, .thumbs img", root)) if (!i.complete) { i.classList.add("loading-img"); const ok = () => i.classList.remove("loading-img"); i.addEventListener("load", ok, { once: true }); i.addEventListener("error", ok, { once: true }); }
 }
 
@@ -60,7 +58,7 @@ addEventListener("click", async (e) => {
   else if (d.view) { $("[data-rows]")?.classList.toggle("cards", d.view === "cards"); for (const o of $$("[data-view]")) o.setAttribute("aria-pressed", String(o === t)); cookie("view", d.view); }
   else if (d.palette !== undefined) palette();
   else if (d.reveal) { const i = document.getElementById(d.reveal), on = i.type === "password"; i.type = on ? "text" : "password"; t.textContent = on ? "Hide" : "Show"; t.setAttribute("aria-pressed", String(on)); }
-  else if (d.dl !== undefined) { toast("Rex is bringing it."); globalThis.umami?.track("download", { file: decodeURIComponent(t.pathname.split("/").pop()) }); }
+  else if (d.dl !== undefined) { toast("Your download is starting."); globalThis.umami?.track("download", { file: decodeURIComponent(t.pathname.split("/").pop()) }); }
 });
 addEventListener("keydown", (e) => {
   const typing = e.target.matches?.("input, textarea, select, [contenteditable]");
@@ -162,6 +160,14 @@ function versionForm(root) {
 
 // ---------------------------------------------------------------- single pages
 
+/** Your projects: the list gets shorter as you type. */
+function find(root) {
+  const input = $("[data-find]", root);
+  input?.addEventListener("input", () => {
+    const q = input.value.trim().toLowerCase();
+    for (const s of $$(".picks", root)) { for (const r of s.children) r.hidden = !r.textContent.toLowerCase().includes(q); s.closest("section").hidden = [...s.children].every((r) => r.hidden); }
+  });
+}
 /** Your projects: pick some, change them together. Shift picks everything in between. */
 function bulk(root) {
   const form = $("#bulk", root), boxes = $$("[data-pick]", root);
@@ -169,7 +175,7 @@ function bulk(root) {
   let last = null;
   const mark = () => { const n = boxes.filter((b) => b.checked).length; $("[data-picked]", form).textContent = `${n} picked`; form.classList.toggle("open", n > 0); };
   for (const b of boxes) b.addEventListener("click", (e) => { const i = boxes.indexOf(b); if (e.shiftKey && last !== null) for (const x of boxes.slice(Math.min(i, last), Math.max(i, last) + 1)) x.checked = b.checked; last = i; mark(); });
-  $("[data-pick-all]", form).addEventListener("click", () => { for (const b of boxes) b.checked = true; mark(); });
+  $("[data-pick-all]", form).addEventListener("click", () => { for (const b of boxes) b.checked = !b.closest(".row").hidden; mark(); });
   $("[data-pick-none]", form).addEventListener("click", () => { for (const b of boxes) b.checked = false; mark(); });
   mark();
 }

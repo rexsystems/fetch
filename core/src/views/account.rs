@@ -105,7 +105,7 @@ pub fn settings(u: &User, s: Setting) -> Markup {
             Setting::Security { sessions, setup } => (security(u, sessions, setup)),
             Setting::Keys { keys, new_key } => (api_keys(keys, new_key)),
             Setting::Ai { apps, base } => (group("apps", "Connected AI", html! { p { "Assistants you let in. They can write drafts and suggest changes. They can't publish or delete." } }, html! {
-                @if apps.is_empty() { p { "Nothing is connected yet. Add this address to your assistant as a custom connector:" } (copy(&format!("{base}/mcp"))) p { a href="/connect" { "How to connect it, step by step" } } }
+                @if apps.is_empty() { p { "Nothing is connected yet. Add this address to your assistant as a custom connector:" } (copy(&format!("{base}/mcp"))) p { a.go href="/connect" { "How to connect it, step by step" } } }
                 @else { ul.plain { @for a in apps { li { div { strong { (a.name) } p.muted { "Allowed " (ago(a.created_at)) } } form method="post" action="/settings/apps/revoke" data-gone="li" data-confirm={ "Disconnect " (a.name) "? It has to ask you again before it can do anything." } { input type="hidden" name="id" value=(a.id); button.btn type="submit" { "Disconnect" } } } } } p { "To add another one: " a href="/connect" { "connect your AI" } } }
             })),
             Setting::Import { code, modrinth } => (import(code, modrinth)),
@@ -166,7 +166,7 @@ fn api_keys(keys: &[Key], new_key: Option<&str>) -> Markup {
                 p.tags { @for sc in SCOPES.iter().filter(|x| k.scopes.split(' ').any(|y| y == x.0)) { span.tag { (sc.1) } } } }
             form method="post" action="/settings/tokens/delete" data-gone="li" data-confirm={ "Delete the key \"" (k.name) "\"? Whatever uses it stops working." } { input type="hidden" name="id" value=(k.id); button.btn type="submit" { "Delete" } }
         } } } })) }
-        (group("new-key", if keys.is_empty() { "Make a key" } else { "Make another key" }, html! { p { "For scripts, CI and tools that can't open a login page. Give it only what it needs." } p { a href="/api" { "Read the API guide" } } }, html! { form.stack method="post" action="/settings/tokens" {
+        (group("new-key", if keys.is_empty() { "Make a key" } else { "Make another key" }, html! { p { "For scripts, CI and tools that can't open a login page. Give it only what it needs." } p { a.go href="/api" { "Read the API guide" } } }, html! { form.stack method="post" action="/settings/tokens" {
             (field("Name", "kname", "What will use it?", html! { input id="kname" name="name" placeholder="GitHub Actions" required maxlength="60"; }))
             fieldset.field { legend { "What it may do" } @for (id, l, d) in SCOPES { label.check.option { input type="checkbox" name="scope" value=(id) checked[*id == "read" || *id == "drafts"]; span { strong { (l) } (d) } } } }
             (field("Stops working after", "kdays", "", select("kdays", "days", [("30", "30 days"), ("90", "90 days"), ("365", "A year"), ("0", "Never")], "90")))
@@ -193,8 +193,8 @@ fn import(code: &str, modrinth: Option<&[Offer]>) -> Markup {
 #[inline(never)]
 pub fn moderation(queue: &[Project], reports: &[ReportRow]) -> Markup {
     let why = |r: &str| match r { "malware" => "Harmful", "stolen" => "Someone else's work", "ai" => "AI not labelled", _ => "Other" };
-    html! { div.wrap.narrow { h1 { "Moderation" }
-        section { h2 { "Waiting for review" } @if queue.is_empty() { p.muted { "Nothing is waiting." } } @else { ul.rows { @for p in queue { li.row { (project_icon(p, Pic::M, false)) div.row-main { h3 { a.cover href={ "/moderation/" (p.id) } { (p.title) } } p.by { "by " (p.owner) } p.sum { (p.summary) } div.tags { span.tag { (p.kind.one()) } (ai_tag(p)) @if p.public() { span.tag { "New version of a public project" } } } } p.muted { (ago(p.updated_at)) } } } } } }
+    html! { div.wrap.band { h1 { "Moderation" }
+        section { h2 { "Waiting for review" } @if queue.is_empty() { p.muted { "Nothing is waiting." } } @else { ul.rows.cards { @for p in queue { li.row { (art(p, false)) (project_icon(p, Pic::M, false)) div.row-main { h3 { a.cover href={ "/moderation/" (p.id) } { (p.title) } } p.by { (p.kind.one()) " by " (p.owner) } p.sum { (p.summary) } div.tags { (ai_tag(p)) @if p.public() { span.tag { "New version of a public project" } } } } div.row-end { p.muted { "Changed " (ago(p.updated_at)) } } } } } } }
         section { h2 { "Reports" } @if reports.is_empty() { p.muted { "No open reports." } } @else { ul.plain { @for r in reports { li { div { a.strong href={ "/moderation/" (r.project_id) } { (r.title) } p { (why(&r.reason)) ", from " (r.reporter) " " (ago(r.created_at)) } p { (r.body) } } form method="post" action={ "/moderation/reports/" (r.id) } data-gone="li" { button.btn type="submit" { "Mark as handled" } } } } } } }
     } }
 }
