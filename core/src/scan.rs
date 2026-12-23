@@ -23,6 +23,39 @@ pub struct Detected {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub api: Option<String>,
     #[serde(default)] pub loaders: Vec<String>,
     #[serde(default)] pub depends: Vec<Dependency>,
+    /// Where a mod says it has to be installed, when it says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub side: Option<String>,
+    /// What a modpack is made of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub contents: Vec<Part>,
+}
+/// One mod, resource pack or shader in a modpack.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    pub name: String, pub file: String, pub kind: String,
+    /// Its page, here or on Modrinth.
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub url: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub optional: bool,
+    /// The file is in the pack itself instead of being downloaded from its author.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub bundled: bool,
+    /// Only used to find the name and the page.
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub modrinth: String, #[serde(default, skip_serializing_if = "String::is_empty")] pub sha512: String,
+}
+pub const MAX_PARTS: usize = 600;
+/// "sodium-fabric-0.5.8+mc1.20.jar" is Sodium, until something better is known.
+fn plain_name(file: &str) -> String {
+    let stem = file.rsplit_once('.').map_or(file, |f| f.0);
+    let version = |w: &str| w.trim_start_matches(['v', 'V']).starts_with(|c: char| c.is_ascii_digit()) || ["fabric", "forge", "neoforge", "quilt"].contains(&w.to_ascii_lowercase().as_str()) || w.to_ascii_lowercase().strip_prefix("mc").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
+    let words: Vec<&str> = stem.split(['-', '_', '+', ' ']).filter(|w| !w.is_empty()).take_while(|w| !version(w)).collect();
+    let name = if words.is_empty() { stem.to_string() } else { words.join(" ") };
+    let mut c = name.chars();
+    c.next().map(|a| a.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+fn part(path: &str) -> Option<Part> {
+    let (folder, file) = path.split_once('/')?;
+    let kind = match folder { "mods" => "mod", "resourcepacks" => "resourcepack", "shaderpacks" => "shader", "datapacks" => "datapack", _ => return None };
+    // Shaders keep their settings in a text file next to them. Mods that are switched off end in ".disabled".
+    if file.is_empty() || file.contains('/') || !matches!(ext(file).as_str(), "jar" | "zip") { return None }
+    Some(Part { name: plain_name(file), file: file.into(), kind: kind.into(), ..Default::default() })
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Report { pub verdict: String, pub findings: Vec<Finding>, pub detected: Detected }
@@ -146,6 +179,8 @@ async fn read_mod<S: Source + ?Sized>(src: &S, entries: &[Entry], f: &mut Found,
                 let get = |k: &str| j[k].as_str().filter(|v| !v.contains('$')).map(str::to_string);
                 (d.name, d.version, d.description) = (get("name").or_else(|| get("id")), get("version"), get("description"));
                 d.api = first_mc(&j["depends"]["minecraft"].to_string());
+                // "*" is what the template comes with, so it says nothing.
+                d.side = j["environment"].as_str().filter(|e| matches!(*e, "client" | "server")).map(str::to_string);
                 for (key, required) in [("depends", true), ("recommends", false)] {
                     let names = j[key].as_object().into_iter().flatten().map(|(k, _)| k.clone()).filter(|k| !matches!(k.as_str(), "minecraft" | "java" | "fabricloader"));
                     d.depends.extend(deps(names.take(20).collect(), required));
@@ -162,6 +197,11 @@ async fn read_mod<S: Source + ?Sized>(src: &S, entries: &[Entry], f: &mut Found,
         let value = |block: &str, k: &str| block.lines().find_map(|l| l.trim().strip_prefix(k)?.trim_start().strip_prefix('=')).and_then(|v| v.trim().trim_matches(['"', '\'']).split(['"', '\'']).next().map(str::to_string)).filter(|v| !v.contains('$') && !v.is_empty());
         d.name = d.name.take().or_else(|| value(&toml, "displayName")).or_else(|| value(&toml, "modId"));
         d.version = d.version.take().or_else(|| value(&toml, "version"));
+        if d.side.is_none() {
+            let sides: Vec<String> = toml.split("[[dependencies").skip(1).filter_map(|b| value(b, "side")).collect();
+            if value(&toml, "clientSideOnly").as_deref() == Some("true") || (!sides.is_empty() && sides.iter().all(|s| s.eq_ignore_ascii_case("client"))) { d.side = Some("client".into()) }
+            else if value(&toml, "displayTest").as_deref() == Some("IGNORE_SERVER_VERSION") { d.side = Some("server".into()) }
+        }
         for block in toml.split("[[dependencies").skip(1) {
             let Some(id) = value(block, "modId") else { continue };
             if id == "minecraft" { d.api = d.api.take().or_else(|| first_mc(&value(block, "versionRange").unwrap_or_default())) }
@@ -188,6 +228,12 @@ async fn read_modpack<S: Source + ?Sized>(src: &S, entries: &[Entry], f: &mut Fo
                 for (key, l) in [("fabric-loader", "fabric"), ("quilt-loader", "quilt"), ("neoforge", "neoforge"), ("forge", "forge")] { if j["dependencies"][key].is_string() { d.loaders.push(l.into()) } }
                 for file in j["files"].as_array().into_iter().flatten() {
                     let path = file["path"].as_str().unwrap_or("");
+                    if let Some(mut p) = part(path) {
+                        p.optional = file["env"]["client"] == "optional" || file["env"]["server"] == "optional";
+                        p.sha512 = file["hashes"]["sha512"].as_str().unwrap_or("").to_lowercase();
+                        p.modrinth = file["downloads"].as_array().into_iter().flatten().filter_map(|u| u.as_str()?.strip_prefix("https://cdn.modrinth.com/data/")?.split('/').next()).next().filter(|id| id.len() == 8 && id.bytes().all(|b| b.is_ascii_alphanumeric())).unwrap_or("").into();
+                        d.contents.push(p);
+                    }
                     if path.is_empty() || path.contains("..") || path.starts_with('/') || path.contains(':') { f.add(Level::Block, "Lists a file that would land outside the game folder", Some(path)) }
                     for u in file["downloads"].as_array().into_iter().flatten().filter_map(|u| u.as_str()) {
                         if !HOSTS.iter().any(|h| u.starts_with(h)) { f.add(Level::Block, "Downloads from a site launchers don't allow", Some(u)) }
@@ -197,10 +243,12 @@ async fn read_modpack<S: Source + ?Sized>(src: &S, entries: &[Entry], f: &mut Fo
         },
     }
     for e in entries {
+        if let Some(p) = ["overrides/", "client-overrides/", "server-overrides/"].iter().find_map(|o| part(e.name.strip_prefix(o)?)) { d.contents.push(Part { bundled: true, ..p }) }
         let x = ext(&e.name);
         if PROGRAMS.contains(&x.as_str()) { f.add(Level::Block, "Has a program inside, which a modpack never needs", Some(&e.name)) }
         else if x == "jar" { f.add(Level::Review, "Bundles a mod instead of linking to it", Some(&e.name)) }
     }
+    d.contents.truncate(MAX_PARTS);
     Ok(())
 }
 

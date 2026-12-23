@@ -23,8 +23,8 @@ pub fn json(status: u16, v: &Value) -> Res<Response> {
 fn project(c: &Core, p: &Project, t: Option<&Tags>, full: bool) -> Value {
     let none = Tags::default();
     let t = t.unwrap_or(&none);
-    let mut v = json!({ "id": p.id, "slug": p.slug, "type": p.kind, "title": p.title, "summary": p.summary, "author": p.owner, "status": p.status, "ai": (p.ai_stated == 1).then_some(&p.ai), "license": p.license, "categories": t.category, "loaders": t.loader, "game_versions": t.game,
-        "downloads": p.downloads, "follows": p.follows, "icon": p.icon_key.as_ref().map(|k| format!("{}/{k}", c.base)), "published_at": p.published_at.map(iso), "updated_at": iso(p.updated_at), "url": format!("{}{}", c.base, p.url()) });
+    let mut v = json!({ "id": p.id, "slug": p.slug, "type": p.kind, "title": p.title, "summary": p.summary, "author": p.owner, "status": p.status, "ai": (p.ai_stated == 1).then_some(&p.ai), "side": (!p.side.is_empty()).then_some(&p.side), "license": p.license, "categories": t.category, "loaders": t.loader, "game_versions": t.game,
+        "downloads": p.downloads, "follows": p.follows, "icon": p.icon().map(|k| format!("{}/{k}", c.base)), "published_at": p.published_at.map(iso), "updated_at": iso(p.updated_at), "url": format!("{}{}", c.base, p.url()) });
     if full { v["description"] = json!(p.body); v["links"] = json!(p.links()); v["ai_note"] = json!(p.ai_note) }
     v
 }
@@ -144,6 +144,7 @@ pub async fn handle(cx: &Cx, req: &mut Request) -> Res<Response> {
         (Method::Put | Method::Post, ["project", r, "release"]) => release(cx, req, &gate, r).await,
 
         (_, ["version", id]) if get => apart(async { let v = get_version(c, id).await?; let p = get_project(c, &v.project_id, gate.who()).await?; if !v.public() && !can_edit(&p, gate.who()) { return stop(404, "There's no version here.") } ok(version(c, &v)) }).await,
+        (_, ["version", id, "contents"]) if get => apart(async { let v = get_version(c, id).await?; let p = get_project(c, &v.project_id, gate.who()).await?; if !v.public() && !can_edit(&p, gate.who()) { return stop(404, "There's no version here.") } ok(json!(parts(c, &v.id).await?.iter().map(|x| json!({ "name": x.name, "file": x.file, "type": x.kind, "url": (!x.url.is_empty()).then(|| if x.url.starts_with('/') { format!("{}{}", c.base, x.url) } else { x.url.clone() }), "optional": x.optional, "bundled": x.bundled })).collect::<Vec<_>>())) }).await,
         (Method::Patch, ["version", id]) => apart(async { let (p, v) = own_version(c, id, gate.need("drafts")?).await?; if !v.open() { gate.need("publish")?; } update_version(c, &p, &v, read(req).await?, Via::Api).await?; ok(version(c, &get_version(c, id).await?)) }).await,
         (Method::Put, ["version", id, "file"]) => apart(async {
             let (p, v) = own_version(c, id, gate.need("drafts")?).await?;

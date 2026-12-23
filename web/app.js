@@ -35,7 +35,7 @@ function page(root) {
 }
 
 /** Umami asks this before it counts anything. Pages only you can see are none of its business. */
-const PRIVATE = /^\/(manage|settings|org|moderation|notifications|following|lists?|import|new|save|authorize)(\/|$)/, path = (u) => { try { return new URL(u, location.origin).pathname; } catch { return ""; } };
+const PRIVATE = /^\/(manage|settings|org|moderation|notifications|following|lists?|import|new|save|authorize|login|signup|recover|forgot|mail)(\/|$)/, path = (u) => { try { return new URL(u, location.origin).pathname; } catch { return ""; } };
 globalThis.countable = (type, p) => (!p || PRIVATE.test(path(p.url)) ? null : PRIVATE.test(path(p.referrer)) ? { ...p, referrer: "" } : p);
 
 // ---------------------------------------------------------------- things that work the same everywhere

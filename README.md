@@ -72,12 +72,21 @@ It runs on Cloudflare Workers, with D1 for data and R2 for files. It fits the fr
 npx wrangler d1 execute DB --remote --command "UPDATE users SET role = 'admin' WHERE username = 'you'"
 ```
 
+Three extras are off until their secrets are set on the Worker with `npx wrangler secret put NAME`:
+
+| Extra | Secrets | Where they come from |
+|---|---|---|
+| Log in with GitHub | `GITHUB_ID`, `GITHUB_SECRET` | A GitHub OAuth app whose callback is `https://<your host>/login/github/back` |
+| Log in with Discord | `DISCORD_ID`, `DISCORD_SECRET` | A Discord application with the redirect `https://<your host>/login/discord/back` |
+| New passwords and news by email | `RESEND_KEY` | [Resend](https://resend.com), after adding the domain in `MAIL_FROM` (`wrangler.jsonc`) |
+
 | Where | What |
 |---|---|
 | `core/` | Everything that doesn't touch the network: pages, file checks, zip, Markdown. Tested natively |
 | `src/web.rs` | Every page and form |
 | `src/api.rs`, `src/mcp.rs`, `src/oauth.rs` | The API, the MCP server and its login |
 | `src/projects.rs`, `src/auth.rs` | Projects, versions, publishing and review. Accounts and Turnstile |
+| `src/logins.rs`, `src/mail.rs` | Logging in with GitHub and Discord. Email |
 | `src/remote.rs` | The GitHub and Modrinth imports |
 | `web/` | The style and the script. The reasons behind the look are in [DESIGN.md](DESIGN.md) |
 | `migrations/` | Database |

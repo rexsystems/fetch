@@ -30,6 +30,8 @@ pub async fn derive(password: &str, salt: &str, rounds: u32) -> Res<String> {
     Ok(hex(&Uint8Array::new(&derive_bits(&a, &key, 256).await.map_err(js)?).to_vec()))
 }
 async fn scramble(c: &Core, password: &str, salt: &str, rounds: u32) -> Res<String> { c.ask(&format!("password-{}", &salt[..2]), "derive", &(password, salt, rounds)).await }
+/// A new password, checked and scrambled.
+pub async fn new_hash(c: &Core, password: &str) -> Res<String> { input::password(password)?; hash(c, password).await }
 async fn hash(c: &Core, password: &str) -> Res<String> {
     let salt = hex(&random_bytes::<16>());
     Ok(format!("pbkdf2${ROUNDS}${salt}${}", scramble(c, password, &salt, ROUNDS).await?))
@@ -41,7 +43,7 @@ pub async fn matches(c: &Core, password: &str, stored: Option<&str>) -> Res<bool
     Ok(safe_eq(&scramble(c, password, salt, rounds).await?, want))
 }
 
-fn new_recovery() -> String { (0..4).map(|_| random_id(5).to_lowercase()).collect::<Vec<_>>().join("-") }
+pub fn new_recovery() -> String { (0..4).map(|_| random_id(5).to_lowercase()).collect::<Vec<_>>().join("-") }
 
 pub async fn sign_up(c: &Core, name: &str, password: &str) -> Res<(String, String)> {
     input::username(name)?;
@@ -59,10 +61,14 @@ pub async fn log_in(c: &Core, name: &str, password: &str) -> Res<LogIn> {
     let row: Option<Row> = q!(c, "SELECT id, password_hash, banned, totp_on FROM users WHERE username = ? AND org = 0", name).one().await?;
     let ok = matches(c, password, row.as_ref().map(|r| r.password_hash.as_str())).await?;
     let Some(r) = row.filter(|_| ok) else { return stop(401, "Wrong username or password.") };
-    if r.banned == 1 { return stop(403, "This account is suspended.") }
-    if r.totp_on == 0 { return Ok(LogIn::In(r.id)) }
+    let_in(c, r.id, r.banned, r.totp_on).await
+}
+/// However they proved who they are, a suspended account stays out and two-step login still asks for its code.
+pub async fn let_in(c: &Core, id: String, banned: i64, totp_on: i64) -> Res<LogIn> {
+    if banned == 1 { return stop(403, "This account is suspended.") }
+    if totp_on == 0 { return Ok(LogIn::In(id)) }
     let ticket = random_id(40);
-    q!(c, "INSERT INTO login_tickets (ticket_hash, user_id, expires_at) VALUES (?,?,?)", sha256(&ticket), r.id, minutes(10)).run().await?;
+    q!(c, "INSERT INTO login_tickets (ticket_hash, user_id, expires_at) VALUES (?,?,?)", sha256(&ticket), id, minutes(10)).run().await?;
     Ok(LogIn::NeedsCode(ticket))
 }
 
@@ -93,14 +99,13 @@ pub async fn recover(c: &Core, name: &str, code: &str, password: &str) -> Res<(S
     let h = hash(c, password).await?;
     c.batch(vec![
         q!(c, "UPDATE users SET password_hash = ?, recovery_hash = ?, totp = NULL, totp_on = 0 WHERE id = ?", h, sha256(&fresh), &r.id),
-        q!(c, "DELETE FROM sessions WHERE user_id = ?", &r.id), q!(c, "DELETE FROM tokens WHERE user_id = ?", &r.id), q!(c, "DELETE FROM oauth_grants WHERE user_id = ?", &r.id),
+        q!(c, "DELETE FROM sessions WHERE user_id = ?", &r.id), q!(c, "DELETE FROM tokens WHERE user_id = ?", &r.id), q!(c, "DELETE FROM oauth_grants WHERE user_id = ?", &r.id), q!(c, "DELETE FROM logins WHERE user_id = ?", &r.id),
     ]).await?;
     Ok((r.id, fresh))
 }
 
 pub async fn change_password(c: &Core, user: &str, password: &str) -> Res<()> {
-    input::password(password)?;
-    let h = hash(c, password).await?;
+    let h = new_hash(c, password).await?;
     c.batch(vec![q!(c, "UPDATE users SET password_hash = ? WHERE id = ?", h, user), q!(c, "DELETE FROM sessions WHERE user_id = ?", user)]).await?;
     Ok(())
 }
@@ -120,6 +125,7 @@ pub async fn start_session(c: &Core, user: &str, ua: &str) -> Res<String> {
 pub async fn from_session(c: &Core, token: &str) -> Res<Option<User>> {
     q!(c, format!("SELECT {USER}, (SELECT count(*) FROM (SELECT 1 FROM notifications n WHERE n.user_id = u.id AND n.seen = 0 LIMIT 10)) AS unseen FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = ? AND s.expires_at > ? AND u.banned = 0"), sha256(token), now()).one().await
 }
+pub fn access_query(c: &Core, user: &str) -> Res<Query> { Ok(q!(c, "SELECT password_hash != '' AS has_pass, email, mail, (SELECT m.email FROM mail_links m WHERE m.user_id = users.id AND m.kind = 'confirm' AND m.expires_at > ?2 ORDER BY m.created_at DESC LIMIT 1) AS pending FROM users WHERE id = ?1", user, now())) }
 pub async fn user_by_id(c: &Core, id: &str) -> Res<Option<User>> { q!(c, format!("SELECT {USER} FROM users u WHERE u.id = ? AND u.banned = 0 AND u.org = 0"), id).one().await }
 
 pub async fn new_key(c: &Core, user: &str, name: &str, scopes: &[String], days: i64) -> Res<String> {

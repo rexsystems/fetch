@@ -32,6 +32,7 @@ pub fn missing(p: &Project, versions: &[Version], categories: &[String]) -> Vec<
     let mut out: Vec<String> = vec![];
     if p.body.trim().chars().count() < 40 { out.push("Write a description of at least 40 characters".into()) }
     if categories.is_empty() { out.push("Pick at least one category".into()) }
+    if p.kind == Kind::Mod && p.side.is_empty() { out.push("Say where it has to be installed".into()) }
     let open = || versions.iter().filter(|v| !v.public());
     if versions.is_empty() { out.push("Add a version".into()) } else if !open().any(|v| v.file_id.is_some()) && !versions.iter().any(Version::public) { out.push("Upload a file to your version".into()) }
     for v in open() {
@@ -52,11 +53,12 @@ fn changes(p: &Project, tags: &Tags, d: &ProjectPatch) -> Vec<(&'static str, Str
     add("Links", &list_links(&p.links()), &d.links.as_ref().map(list_links));
     add("AI label", ai(&p.ai), &d.ai.as_deref().map(|a| ai(a).into()));
     add("AI note", &p.ai_note, &d.ai_note);
+    add("Installed on", side(&p.side).unwrap_or(""), &d.side.as_deref().map(|s| side(s).unwrap_or(s).into()));
     add("Description", &p.body, &d.body);
     out
 }
 
-pub struct Manage<'a> { pub p: &'a Project, pub versions: &'a [Version], pub shots: &'a [Shot], pub tags: &'a Tags, pub days: &'a [Day], pub members: &'a [Member], pub auto: &'a Auto, pub user: &'a User, pub base: &'a str }
+pub struct Manage<'a> { pub p: &'a Project, pub versions: &'a [Version], pub shots: &'a [Shot], pub tags: &'a Tags, pub days: &'a [Day], pub members: &'a [Member], pub auto: &'a Auto, pub messages: &'a [Message], pub user: &'a User, pub base: &'a str }
 
 #[inline(never)]
 pub fn manage(m: Manage) -> Markup {
@@ -65,12 +67,13 @@ pub fn manage(m: Manage) -> Markup {
     let owner = p.boss == 1;
     let todo = missing(p, m.versions, &m.tags.category);
     let links = p.links();
+    let talks = !m.messages.is_empty() || p.status == "review" || p.status == "rejected" || m.versions.iter().any(|v| v.status == "review" || v.status == "rejected");
     html! {
-        div.project-band { (art(p, true)) header.wrap.project-head { (project_icon(p, Pic::L, true)) div { h1 { (p.title) } div.tags { (status_tag(&p.status)) span.tag { (p.kind.one()) } (ai_tag(p)) } } div.project-actions { a.btn href=(p.url()) { (if p.public() { "View page" } else { "Preview page" }) } } } }
+        div.project-band { (art(p, true)) header.wrap.project-head { (project_icon(p, Pic::L, true)) div { h1 { (p.title) } div.tags { (status_tag(&p.status)) span.tag { (p.kind.one()) } (ai_tag(p)) (side_tag(p)) } } div.project-actions { a.btn href=(p.url()) { (if p.public() { "View page" } else { "Preview page" }) } } } }
         div.wrap.manage {
-            nav.side aria-label="On this page" { @if p.open() { a href="#publish" { "Publish" } } @for (id, t) in [("versions", "Versions"), ("auto", "Automatic"), ("images", "Images"), ("page", "Page"), ("people", "People"), ("numbers", "Downloads"), ("share", "Share"), ("remove", "Remove")] { a href={ "#" (id) } { (t) } } }
+            nav.side aria-label="On this page" { @if p.open() { a href="#publish" { "Publish" } } @if talks { a href="#talk" { "Moderators" } } @for (id, t) in [("versions", "Versions"), ("auto", "Automatic"), ("images", "Images"), ("page", "Page"), ("people", "People"), ("numbers", "Downloads"), ("share", "Share"), ("remove", "Remove")] { a href={ "#" (id) } { (t) } } }
             div.manage-main {
-                @if !p.review_note.is_empty() { (notice("bad", html! { strong { "A moderator asked for changes." } " " (p.review_note) })) }
+                @if !p.review_note.is_empty() { (notice("bad", html! { strong { "A moderator asked for changes." } " " (p.review_note) " " a href="#talk" { "Answer them" } })) }
                 @if p.ai_stated == 0 { (notice("info", html! { strong { "Say if AI was used." } " Visitors see \"The author hasn't said yet\" until you pick an answer " a href="#ai" { "below" } " and save the page." })) }
                 @if let Some(d) = p.pending() { section.panel.suggest-panel { h2 { "Your AI suggests changes" }
                     @for (label, a, b) in changes(p, m.tags, &d) { details open[label != "Description"] { summary { (label) } div.diff { div { h3 { "Now" } pre { (if a.is_empty() { "(empty)" } else { &a }) } } div { h3 { "Suggested" } pre { (if b.is_empty() { "(empty)" } else { &b }) } } } } }
@@ -82,6 +85,7 @@ pub fn manage(m: Manage) -> Markup {
                 } }
                 @if p.status == "review" { (notice("info", html! { "This project is waiting for a moderator. You can still edit the page." })) }
 
+                @if talks { section id="talk" { h2 { "Moderators" } p { "Only you, the people on this project and the moderators see this." } (super::ui::talk(m.messages, &format!("{at}/talk"), false)) } }
                 section id="versions" { div.head-row { h2 { "Versions" } a.btn href={ (at) "/versions/new" } { (i("plus")) "New version" } }
                     @if m.versions.is_empty() { p.muted { "Add a version to upload your file." } } @else { ul.versions { @for v in m.versions { li { (channel_mark(v)) div { a.strong href={ (at) "/versions/" (v.id) } { (v.number) } " " (status_tag(&v.status)) p { (v.file_name.as_deref().unwrap_or("No file yet")) } } p.muted { (ago(v.when())) }
                         @if p.public() && v.open() && v.file_id.is_some() && !v.blocked() { form method="post" action={ (at) "/versions/" (v.id) "/publish" } { button.btn.primary type="submit" { "Publish" } } } } } } }
@@ -96,6 +100,7 @@ pub fn manage(m: Manage) -> Markup {
                     (field("Summary", "summary", "One sentence. People see this in search.", html! { input id="summary" name="summary" required minlength="10" maxlength="200" value=(p.summary) data-count; }))
                     (field("Description", "body", "Markdown. Say what it does, how to install it, and list commands and permissions.", html! { div.editor data-editor { textarea id="body" name="body" rows="18" maxlength="60000" { (p.body) } } }))
                     fieldset.field data-max="4" { legend { "Categories" } p.hint { "Up to 4." } div.check-grid { @for (v, l) in p.kind.categories() { (check("categories", v, m.tags.category.iter().any(|c| c == v), html! { (i(v)) span { (l) } })) } } }
+                    @if p.kind == Kind::Mod { fieldset.field { legend { "Where does it have to be installed?" } @for (v, l, d) in SIDES { label.check.option { input type="radio" name="side" value=(v) required checked[p.side == *v]; span { strong { (l) } (d) } } } } }
                     div.stack id="ai" { (ai_fields(if p.ai_stated == 1 { &p.ai } else { "" }, &p.ai_note)) }
                     (field("License", "license", "What others may do with your work.", select("license", "license", LICENSES.iter().copied(), &p.license)))
                     div.two { @for (k, _, l, v) in links.all() { (field(if k == "issues" { "Bug reports" } else { l }, &format!("link-{k}"), "", html! { input id={ "link-" (k) } name={ "link_" (k) } type="url" placeholder="https://" value=(v); })) } }

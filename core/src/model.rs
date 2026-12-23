@@ -24,9 +24,13 @@ pub struct Project {
     #[serde(default)] pub mine: i64, #[serde(default)] pub waiting: i64,
     /// 1 when they may also delete it or give it away.
     #[serde(default)] pub boss: i64, #[serde(default)] pub owner_org: i64, #[serde(default)] pub sync: String,
+    /// Where a mod has to be installed. Empty when the author hasn't said.
+    #[serde(default)] pub side: String,
 }
 impl Project {
     pub fn url(&self) -> String { format!("/{}/{}", self.kind.id(), self.slug) }
+    /// Where its icon is: the one the author uploaded, or one made from the title.
+    pub fn icon(&self) -> Option<String> { self.icon_key.clone().or_else(|| crate::made::key(&self.title)) }
     pub fn public(&self) -> bool { self.status == "published" }
     pub fn open(&self) -> bool { self.status == "draft" || self.status == "rejected" }
     pub fn links(&self) -> Links { serde_json::from_str(&self.links).unwrap_or_default() }
@@ -55,6 +59,7 @@ pub struct ProjectPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub links: Option<Links>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub ai: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub ai_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub side: Option<String>,
 }
 #[derive(Debug, Clone, Deserialize)]
 pub struct NewProject { pub r#type: Kind, #[serde(default)] pub slug: Option<String>, #[serde(flatten)] pub page: ProjectPatch }
@@ -70,6 +75,8 @@ pub struct Version {
     pub id: String, pub project_id: String, pub number: String, pub channel: String, #[serde(default)] pub changelog: String, pub loaders: String, pub game_versions: String, #[serde(default)] pub depends: String,
     pub status: String, pub downloads: i64, pub created_at: i64, pub published_at: Option<i64>, pub file_id: Option<String>, pub file_name: Option<String>, pub file_size: Option<i64>,
     pub sha512: Option<String>, pub sha1: Option<String>, pub r2_key: Option<String>, pub scan: Option<String>, pub scan_report: Option<String>,
+    /// How many things a modpack has in it.
+    #[serde(default)] pub holds: i64,
 }
 impl Version {
     pub fn loaders(&self) -> Vec<String> { json_list(&self.loaders) }
@@ -97,6 +104,11 @@ pub fn tag_map(rows: Vec<TagRow>) -> TagMap {
     m
 }
 
+/// One line of the conversation between a project's people and the moderators.
+#[derive(Debug, Clone, Deserialize)] pub struct Message { pub staff: i64, pub name: Option<String>, pub body: String, pub created_at: i64 }
+/// How someone gets into their account, apart from the password.
+#[derive(Debug, Clone, Default, Deserialize)] pub struct Access { pub has_pass: i64, pub email: String, pub mail: String, #[serde(default)] pub pending: Option<String> }
+#[derive(Debug, Clone, Deserialize)] pub struct Login { pub provider: String, pub name: String, pub created_at: i64 }
 #[derive(Debug, Clone, Deserialize)] pub struct Shot { pub id: String, pub r2_key: String, pub title: String }
 #[derive(Debug, Clone, Deserialize)] pub struct Member { pub user_id: String, pub username: String, pub avatar_key: Option<String>, pub accepted: i64, #[serde(default)] pub role: String }
 #[derive(Debug, Clone, Deserialize)] pub struct Org { pub id: String, pub username: String, #[serde(default)] pub bio: String, pub avatar_key: Option<String>, pub role: String, pub accepted: i64, pub projects: i64, pub members: i64 }
@@ -117,7 +129,7 @@ pub struct Offer { pub id: String, pub title: String, pub kind: Kind, pub here: 
 
 /// What someone is looking for. The same words work on the site, in the API and through the MCP server.
 #[derive(Debug, Clone, Default)]
-pub struct Search { pub q: String, pub kind: Option<Kind>, pub categories: Vec<String>, pub loaders: Vec<String>, pub games: Vec<String>, pub license: String, pub ai: String, pub sort: String, pub page: i64, pub limit: i64 }
+pub struct Search { pub q: String, pub kind: Option<Kind>, pub categories: Vec<String>, pub loaders: Vec<String>, pub games: Vec<String>, pub license: String, pub ai: String, pub side: String, pub sort: String, pub page: i64, pub limit: i64 }
 pub struct Hits { pub list: Vec<Project>, pub total: i64, pub page: i64, pub pages: i64 }
 
 /// Key and value pairs in the order they came, from a query or a form.

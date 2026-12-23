@@ -44,10 +44,13 @@ pub fn rules() -> Markup {
 
 #[inline(never)]
 pub fn privacy() -> Markup {
-    doc("protection", "What we keep about you", "Not much. We don't ask for your email or real name.", html! {
+    doc("protection", "What we keep about you", "Not much. We don't ask for your real name, and an email address is up to you.", html! {
         h2 { "Your account" } p { "Your username, a scrambled version of your password, what you publish, follow and put in lists, and any reports you send. For each device you're logged in on we keep its browser and system name, so you can recognise it in Settings." }
+        h2 { "Email" } p { "If you add an address, we use it to send you a new password when you ask for one, and the news you ticked in Settings. Nobody else on Fetch sees it. Our emails go out through " a href="https://resend.com" { "Resend" } ", which gets your address and what the email says. They don't tell us if you opened them. Remove the address in Settings and we forget it." }
+        h2 { "Logging in with GitHub or Discord" } p { "We ask them for your username and your account number there, and keep those two so we know you next time. We don't get your password, your email or your repositories. Disconnect them in Settings whenever you like." }
+        h2 { "Talking to moderators" } p { "Messages about a project can be read by the people on it and by our moderators. They're deleted with the project." }
         h2 { "Counting downloads" } p { "To count each person once a day, we store a scrambled code made from the IP address. The codes change daily and are deleted within two days. Projects keep a plain count for each day." }
-        h2 { "Cookies" } p { "One keeps you logged in, one remembers light or dark mode, one remembers cards or list view. There are no ads." }
+        h2 { "Cookies" } p { "One keeps you logged in, one remembers light or dark mode, one remembers cards or list view. While you log in with GitHub or Discord there's a fourth, for ten minutes at most. There are no ads." }
         h2 { "Counting visits" } p { "We count visits to public pages with " a href="https://umami.is" { "Umami" } ", on our own server. It uses no cookies and doesn't follow you to other sites. It gets the page's address without what you searched for, the site you came from, your browser, system, screen size and language, and the country your IP address is in. Logging in, settings, notifications, your lists and the pages where you edit projects aren't counted." }
         h2 { "Checking your server" } p { "The files you pick on " a href="/check" { "the server check" } " are read by your browser and never sent. It works out a fingerprint of each one and asks us which project it belongs to. We don't keep the list. If you leave \"Look on Modrinth too\" ticked, Modrinth gets the fingerprints we didn't know, your IP address, and which server and Minecraft version you picked." }
         h2 { "GitHub and Discord" } p { "If you turn it on for a project, we look at its public releases on GitHub about once an hour, and send news of its versions to the Discord webhook you gave us. We keep that webhook's address until you press Stop, and don't show it to anyone, you included." }
@@ -60,11 +63,12 @@ pub fn privacy() -> Markup {
 pub struct Endpoint { pub group: &'static str, pub method: &'static str, pub path: &'static str, pub scope: &'static str, pub what: &'static str, pub note: &'static str }
 const fn e(group: &'static str, method: &'static str, path: &'static str, scope: &'static str, what: &'static str, note: &'static str) -> Endpoint { Endpoint { group, method, path, scope, what, note } }
 pub const ENDPOINTS: &[Endpoint] = &[
-    e("Find", "GET", "/search", "", "Search projects", "q, type, category, loader, version, license, ai (none, not-generated, generated), sort (relevance, trending, downloads, follows, newest, updated), page, limit up to 100. Repeat a parameter or use commas for several values."),
+    e("Find", "GET", "/search", "", "Search projects", "q, type, category, loader, version, license, ai (none, not-generated, generated), side (client, server, both; for mods), sort (relevance, trending, downloads, follows, newest, updated), page, limit up to 100. Repeat a parameter or use commas for several values."),
     e("Find", "GET", "/projects", "", "Several projects at once", "ids: up to 100 ids or slugs, with commas."),
     e("Find", "GET", "/project/{project}", "", "One project", "By slug or id."),
     e("Find", "GET", "/project/{project}/versions", "", "Its versions", "Newest first. Narrow it with loader, version and channel."),
     e("Find", "GET", "/version/{version}", "", "One version", ""),
+    e("Find", "GET", "/version/{version}/contents", "", "What a modpack is made of", "The mods, resource packs and shaders in this version, with their pages when we know them."),
     e("Find", "GET", "/user/{username}", "", "A person and their public projects", ""),
     e("Find", "GET", "/list/{list}", "", "A public list and what's in it", ""),
     e("Find", "GET", "/tags", "", "Every type, category, loader, license and Minecraft version", ""),
@@ -76,7 +80,7 @@ pub const ENDPOINTS: &[Endpoint] = &[
     e("You", "GET", "/me/notifications", "read", "Your notifications", ""),
     e("You", "PUT", "/project/{project}/follow", "social", "Follow a project", "DELETE stops following."),
     e("Publish", "PUT", "/project/{project}/release", "drafts", "Upload a new version in one request", "The body is the file. See the example above."),
-    e("Publish", "POST", "/project", "drafts", "Start a draft project", "Send type, title, summary and ai. Optional: slug, description, categories, license, links, ai_note."),
+    e("Publish", "POST", "/project", "drafts", "Start a draft project", "Send type, title, summary and ai. Optional: slug, description, categories, license, links, ai_note, and side for a mod (client, server, both or either)."),
     e("Publish", "PATCH", "/project/{project}", "drafts", "Change a project", "Only the fields you send change. A public project also needs the publish permission."),
     e("Publish", "PUT", "/project/{project}/icon", "drafts", "Set the icon", "The body is a PNG, JPG, WebP or GIF up to 4 MB."),
     e("Publish", "PUT", "/project/{project}/gallery", "drafts", "Add a gallery image", "The caption goes in title."),

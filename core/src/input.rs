@@ -37,6 +37,7 @@ pub fn patch(kind: Kind, p: ProjectPatch) -> Res<ProjectPatch> {
         links: p.links.map(|l| Ok::<_, Fail>(Links { source: link(&l.source)?, issues: link(&l.issues)?, wiki: link(&l.wiki)?, discord: link(&l.discord)? })).transpose()?,
         ai: p.ai.map(|v| one_of(AI, v, "an AI label")).transpose()?,
         ai_note: p.ai_note.map(|v| sized("The AI note takes", &v, 0, 300)).transpose()?,
+        side: p.side.map(|v| if kind != Kind::Mod { Err(bad("Only mods say where they have to be installed.")) } else if side(&v).is_some() { Ok(v) } else { Err(bad(format!("\"{v}\" isn't a side. Use: {}.", SIDES.iter().map(|x| x.0).collect::<Vec<_>>().join(", ")))) }).transpose()?,
     })
 }
 
@@ -94,6 +95,14 @@ pub fn username(s: &str) -> Res<()> {
 }
 pub fn password(s: &str) -> Res<()> {
     match s.chars().count() { 0..10 => Err(bad("Use a password with at least 10 characters.")), 201.. => Err(bad("Passwords can be up to 200 characters.")), _ => Ok(()) }
+}
+pub fn email(s: &str) -> Res<String> {
+    let s = s.trim();
+    let ok = s.len() <= 200 && s.is_ascii() && !s.contains(|c: char| c.is_whitespace() || c.is_control() || "\"'<>(),;:\\[]".contains(c));
+    match s.split_once('@') {
+        Some((a, d)) if ok && !a.is_empty() && !d.contains('@') && d.contains('.') && d.split('.').all(|p| !p.is_empty() && !p.starts_with('-') && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) => Ok(format!("{a}@{}", d.to_ascii_lowercase())),
+        _ => Err(bad("That doesn't look like an email address.")),
+    }
 }
 pub fn list_name(s: &str) -> Res<String> { sized("List names take", s, 2, 60) }
 

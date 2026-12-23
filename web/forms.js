@@ -74,7 +74,7 @@ addEventListener("submit", async (e) => {
     return;
   }
   busy(by, true);
-  try { const r = await send(form.action, data); show(r, !r.moved); } catch (err) { said(err); busy(by, false); }
+  try { const r = await send(form.action, data); if (r.go) return location.assign(r.go); show(r, !r.moved); } catch (err) { said(err); busy(by, false); }
 });
 const note = (r) => r.html && new DOMParser().parseFromString(r.html, "text/html").querySelector("[data-flash]")?.textContent;
 

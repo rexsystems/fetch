@@ -73,6 +73,7 @@ impl Source for Stored {
 async fn check(c: &Core, kind: Kind, key: &str, size: u64) -> Res<Scanned> {
     let (sha512, sha1, data) = hashes(c, key, size, kind.is_jar()).await?;
     let mut report: Report = if kind.is_jar() { scan(kind, &data, &Maven).await } else { scan(kind, &Stored { bucket: c.files()?, key: key.into(), size }, &NoLibrary).await };
+    if report.verdict != "blocked" && !report.detected.contents.is_empty() { remote::name_parts(c, &mut report.detected.contents).await }
     if report.verdict == "blocked" && report.findings.is_empty() { report.findings.push(Finding { level: Level::Block, text: "The automatic check couldn't finish".into(), r#where: None }) }
     Ok(Scanned { sha512, sha1, report })
 }

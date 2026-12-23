@@ -92,6 +92,7 @@ pub fn query(s: &Search, page: i64) -> String {
     for (k, list) in [("c", &s.categories), ("l", &s.loaders), ("v", &s.games)] { for v in list { add(k, v) } }
     add("license", &s.license);
     add("ai", &s.ai);
+    add("side", &s.side);
     if s.sort != "relevance" { add("sort", &s.sort) }
     if page > 1 { add("page", &page.to_string()) }
     out
@@ -110,6 +111,7 @@ pub fn discover(s: &Search, hits: &Hits, tags: &TagMap, known: &[String], cards:
     for g in &s.games { chips.push((g.clone(), without(|n| &mut n.games, g))) }
     if !s.license.is_empty() { chips.push((license(&s.license).into(), clear(|n| &mut n.license))) }
     if let Some(a) = AI_FILTERS.iter().find(|a| a.0 == s.ai) { chips.push((a.1.into(), clear(|n| &mut n.ai))) }
+    if let Some(a) = SIDE_FILTERS.iter().find(|a| a.0 == s.side) { chips.push((a.1.into(), clear(|n| &mut n.side))) }
     let loaders = s.kind.map(|k| k.loaders().to_vec()).unwrap_or_default();
     let ai_options = std::iter::once(("", "Show everything")).chain(AI_FILTERS.iter().copied());
     html! { form action=(at) data-filters {
@@ -122,6 +124,7 @@ pub fn discover(s: &Search, hits: &Hits, tags: &TagMap, known: &[String], cards:
                 div.filters-in {
                     @if let Some(k) = s.kind { fieldset { legend { "Category" } @for (v, l) in k.categories() { (check("c", v, s.categories.iter().any(|c| c == v), html! { (i(v)) span { (l) } })) } } }
                     @if !loaders.is_empty() { fieldset { legend { (if s.kind == Some(Kind::Shader) { "Shader loader" } else { "Runs on" }) } @for l in &loaders { (check("l", l, s.loaders.iter().any(|x| x == l), html! { span { (loader(l)) } })) } } }
+                    @if s.kind == Some(Kind::Mod) { fieldset { legend { "Who installs it" } @for (v, l) in std::iter::once(("", "Doesn't matter")).chain(SIDE_FILTERS.iter().copied()) { label.check { input type="radio" name="side" value=(v) checked[s.side == v]; span { (l) } } } } }
                     fieldset { legend { "Minecraft version" }
                         @for v in known.iter().take(8) { (check("v", v, s.games.contains(v), html! { span { (v) } })) }
                         details open[known.iter().skip(8).any(|v| s.games.contains(v))] { summary { "Older versions" } div.scroll { @for v in known.iter().skip(8) { (check("v", v, s.games.contains(v), html! { span { (v) } })) } } }
@@ -210,7 +213,7 @@ pub fn lists(lists: &[Collection]) -> Markup {
 
 #[inline(never)]
 pub fn notifications(items: &[Note]) -> Markup {
-    let ic = |k: &str| match k { "version" => "down", "approved" => "check", "changes" => "flag", "suggestion" => "link", "invite" => "team", _ => "bell" };
+    let ic = |k: &str| match k { "version" => "down", "approved" => "check", "changes" => "flag", "suggestion" => "link", "invite" => "team", "talk" => "chat", "login" => "key", _ => "bell" };
     html! { (page_head("bell", "Notifications", html! { "New versions of what you follow, and news about your own projects." }, html! {}))
         div.wrap.band { @if items.is_empty() { (empty("Nothing new", html! { p { "Follow a few projects and their updates show up here." } a.btn href="/plugins" { "Look at plugins" } })) }
             @else { ul.news { @for n in items { li class=[(n.seen == 0).then_some("fresh")] { a href=(n.url) { (icon(ic(&n.kind), 30)) span { b { (n.title) } (n.body) } time datetime=(iso(n.created_at)) { (ago(n.created_at)) } } } } } } } }

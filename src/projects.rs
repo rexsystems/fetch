@@ -5,7 +5,7 @@ use crate::core::*;
 use crate::q;
 use fetch_core::catalog::*;
 use fetch_core::model::*;
-use fetch_core::scan::Report;
+use fetch_core::scan::{Part, Report};
 use fetch_core::util::*;
 use fetch_core::views::manage::missing;
 use fetch_core::{input, markdown};
@@ -18,9 +18,9 @@ pub enum Via { Web, Mcp, Import, Api }
 impl Via { fn id(self) -> &'static str { match self { Via::Web => "web", Via::Mcp => "mcp", Via::Import => "import", Via::Api => "api" } } }
 
 /// What a card needs. The description stays out, since it can be 60 KB.
-pub const CARD: &str = "p.id, p.slug, p.owner_id, p.kind, p.title, p.summary, p.icon_key, p.ai, p.ai_stated, p.ai_note, p.license, p.status, p.downloads, p.follows, p.created_at, p.updated_at, p.published_at, u.username AS owner, u.org AS owner_org";
+pub const CARD: &str = "p.id, p.slug, p.owner_id, p.kind, p.title, p.summary, p.icon_key, p.ai, p.ai_stated, p.ai_note, p.license, p.status, p.downloads, p.follows, p.created_at, p.updated_at, p.published_at, p.side, u.username AS owner, u.org AS owner_org";
 const FROM: &str = "FROM projects p JOIN users u ON u.id = p.owner_id";
-const VERSION: &str = "SELECT v.id, v.project_id, v.number, v.channel, v.changelog, v.loaders, v.game_versions, v.depends, v.status, v.downloads, v.created_at, v.published_at, f.id AS file_id, f.name AS file_name, f.size AS file_size, f.sha512, f.sha1, f.r2_key, f.scan, f.scan_report
+const VERSION: &str = "SELECT v.id, v.project_id, v.number, v.channel, v.changelog, v.loaders, v.game_versions, v.depends, v.status, v.downloads, v.created_at, v.published_at, f.id AS file_id, f.name AS file_name, f.size AS file_size, f.sha512, f.sha1, f.r2_key, f.scan, f.scan_report, json_array_length(v.contents) AS holds
   FROM versions v LEFT JOIN files f ON f.version_id = v.id";
 const OPEN: &str = "('draft','rejected')";
 /// Who may edit a project, and who may also delete it or give it away. The project is p and the person is ?2.
@@ -85,6 +85,7 @@ pub fn versions_query(c: &Core, id: &str, all: bool) -> Res<Query> {
 }
 pub async fn versions(c: &Core, p: &Project, u: Option<&User>) -> Res<Vec<Version>> { versions_query(c, &p.id, can_edit(p, u))?.all().await }
 pub async fn get_version(c: &Core, id: &str) -> Res<Version> { match q!(c, format!("{VERSION} WHERE v.id = ?"), id).one().await? { Some(v) => Ok(v), None => stop(404, "There's no version here.") } }
+pub async fn parts(c: &Core, version: &str) -> Res<Vec<Part>> { let s: Option<String> = q!(c, "SELECT contents FROM versions WHERE id = ?", version).value("contents").await?; Ok(s.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()) }
 pub async fn own_version(c: &Core, id: &str, u: &User) -> Res<(Project, Version)> { let v = get_version(c, id).await?; Ok((own_project(c, &v.project_id, u).await?, v)) }
 
 pub fn tags_query(c: &Core, ids: &[&str]) -> Res<Query> { Ok(q!(c, "SELECT project_id, kind, value FROM project_tags WHERE project_id IN (SELECT value FROM json_each(?))", serde_json::to_string(ids)?)) }
@@ -110,6 +111,7 @@ pub fn search_queries(c: &Core, s: &Search) -> Res<Option<(Query, Query)>> {
     if let Some(k) = s.kind { w.push("p.kind = ?".into()); args.push(k.id().into()) }
     if !s.license.is_empty() { w.push("p.license = ?".into()); args.push(s.license.clone()) }
     match s.ai.as_str() { "none" => w.push("p.ai = 'none' AND p.ai_stated = 1".into()), "not-generated" => w.push("p.ai != 'generated'".into()), "generated" => w.push("p.ai = 'generated'".into()), _ => {} }
+    match s.side.as_str() { "client" | "server" => { w.push("p.side IN (?, 'either')".into()); args.push(s.side.clone()) } "both" => w.push("p.side = 'both'".into()), _ => {} }
     // Categories narrow the list; loaders and game versions mean "works on any of these".
     for x in s.categories.iter().take(6) { w.push("EXISTS (SELECT 1 FROM project_tags t WHERE t.project_id = p.id AND t.kind = 'category' AND t.value = ?)".into()); args.push(x.clone()) }
     for (kind, list) in [("loader", &s.loaders), ("game", &s.games)] {
@@ -163,8 +165,8 @@ pub async fn create_project(c: &Core, u: &User, new: NewProject, via: Via) -> Re
     }
     let id = new_id();
     let body = p.body.unwrap_or_default();
-    let mut list = vec![q!(c, "INSERT INTO projects (id, slug, owner_id, type, kind, title, summary, body, body_html, ai, ai_note, license, links, created_via, created_at, updated_at) VALUES (?,?,?,'plugin',?,?,?,?,?,?,?,?,?,?,?,?)",
-        &id, &slug, &u.id, d.r#type.id(), title, p.summary.unwrap_or_default(), &body, markdown::render(&body), p.ai.unwrap_or_default(), p.ai_note.unwrap_or_default(), p.license.unwrap_or_else(|| "ARR".into()), serde_json::to_string(&p.links.unwrap_or_default())?, via.id(), now(), now())];
+    let mut list = vec![q!(c, "INSERT INTO projects (id, slug, owner_id, type, kind, title, summary, body, body_html, ai, ai_note, license, links, side, created_via, created_at, updated_at) VALUES (?,?,?,'plugin',?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        &id, &slug, &u.id, d.r#type.id(), title, p.summary.unwrap_or_default(), &body, markdown::render(&body), p.ai.unwrap_or_default(), p.ai_note.unwrap_or_default(), p.license.unwrap_or_else(|| "ARR".into()), serde_json::to_string(&p.links.unwrap_or_default())?, p.side.unwrap_or_default(), via.id(), now(), now())];
     list.extend(set_categories(c, &id, &p.categories.unwrap_or_default())?);
     list.extend(index(c, &id)?);
     c.batch(list).await?;
@@ -195,7 +197,7 @@ async fn write_patch(c: &Core, p: &Project, d: ProjectPatch, clear: bool) -> Res
     if d.ai.is_some() { set.push("ai_stated = 1".into()) }
     if clear { set.push("pending = NULL".into()) }
     if let Some(b) = &d.body { set.push("body_html = ?".into()); args.push(markdown::render(b).into()) }
-    for (k, v) in [("title", d.title), ("summary", d.summary), ("body", d.body), ("license", d.license), ("ai", d.ai), ("ai_note", d.ai_note), ("links", d.links.map(|l| serde_json::to_string(&l)).transpose()?)] {
+    for (k, v) in [("title", d.title), ("summary", d.summary), ("body", d.body), ("license", d.license), ("ai", d.ai), ("ai_note", d.ai_note), ("side", d.side), ("links", d.links.map(|l| serde_json::to_string(&l)).transpose()?)] {
         if let Some(v) = v { set.push(format!("{k} = ?")); args.push(v.into()) }
     }
     args.push((&p.id).into());
@@ -306,7 +308,7 @@ pub async fn store_file(c: &Core, p: &Project, v: &Version, name: &str, body: Bo
         files.delete(&key).await?;
         return stop(400, "The upload didn't finish. Try again.");
     }
-    let r: Scanned = match c.ask(&format!("scan-{}", v.id), "scan", &(p.kind, &key, size)).await {
+    let mut r: Scanned = match c.ask(&format!("scan-{}", v.id), "scan", &(p.kind, &key, size)).await {
         Ok(r) => r,
         Err(e) => { // Without a check there's no file: nothing unchecked is ever kept.
             console_error!("check failed: {e:?}");
@@ -320,7 +322,10 @@ pub async fn store_file(c: &Core, p: &Project, v: &Version, name: &str, body: Bo
         ON CONFLICT(version_id) DO UPDATE SET id = excluded.id, name = excluded.name, size = excluded.size, sha512 = excluded.sha512, sha1 = excluded.sha1, r2_key = excluded.r2_key, scan = excluded.scan, scan_report = excluded.scan_report, created_at = excluded.created_at"),
         new_id(), name, size as i64, &r.sha512, &r.sha1, &key, &r.report.verdict, serde_json::to_string(found)?, now(), &v.id).run().await?;
     if saved == 0 { files.delete(&key).await?; return stop(409, "This version changed while the file was uploading. Reload and try again.") }
-    q!(c, "UPDATE versions SET depends = ? WHERE id = ?", serde_json::to_string(&r.report.detected.depends)?, &v.id).run().await?;
+    let mut more = vec![q!(c, "UPDATE versions SET depends = ?, contents = ? WHERE id = ?", serde_json::to_string(&r.report.detected.depends)?, serde_json::to_string(&std::mem::take(&mut r.report.detected.contents))?, &v.id)];
+    // What the file says is a first answer. The author's own always wins.
+    if let Some(s) = r.report.detected.side.as_ref().filter(|_| p.kind == Kind::Mod) { more.push(q!(c, "UPDATE projects SET side = ? WHERE id = ? AND side = ''", s, &p.id)) }
+    c.batch(more).await?;
     if let Some(k) = &v.r2_key { files.delete(k).await? }
     Ok(r.report)
 }
@@ -376,7 +381,33 @@ pub async fn withdraw(c: &Core, p: &Project) -> Res<()> {
     Ok(())
 }
 
-pub async fn review(c: &Core, p: &Project, approve: bool, note: &str) -> Res<()> {
+// ---------------------------------------------------------------- talking to the moderators
+
+pub fn messages_query(c: &Core, id: &str) -> Res<Query> { Ok(q!(c, "SELECT m.staff, u.username AS name, m.body, m.created_at FROM messages m LEFT JOIN users u ON u.id = m.user_id WHERE m.project_id = ? ORDER BY m.created_at DESC LIMIT 100", id)) }
+/// Newest first out of the database, oldest first on the page.
+pub fn in_order(mut m: Vec<Message>) -> Vec<Message> { m.reverse(); m }
+fn message(c: &Core, u: &User, p: &Project, staff: bool, body: &str) -> Res<Query> { Ok(q!(c, "INSERT INTO messages (id, project_id, user_id, staff, body, created_at) VALUES (?,?,?,?,?,?)", new_id(), &p.id, &u.id, staff, body, now())) }
+
+pub async fn talk(c: &Core, u: &User, p: &Project, staff: bool, body: &str) -> Res<()> {
+    let body = body.trim();
+    if body.is_empty() { return stop(400, "Write something first.") }
+    if body.chars().count() > 2000 { return stop(400, "Messages can be up to 2,000 characters.") }
+    if staff {
+        c.batch(vec![message(c, u, p, true, body)?, q!(c, "UPDATE projects SET asked = 0 WHERE id = ?", &p.id), notify_owner(c, p, "talk", &format!("A moderator wrote about {}", p.title), body, &format!("/manage/{}#talk", p.id))?]).await?;
+        return Ok(());
+    }
+    if q!(c, "SELECT count(*) n FROM messages WHERE project_id = ?1", &p.id).count().await? == 0 && p.status == "draft" { return stop(400, "Send the project for review first. Then there's someone to talk to.") }
+    if q!(c, "SELECT count(*) n FROM messages WHERE project_id = ?1 AND staff = 0 AND created_at > COALESCE((SELECT max(created_at) FROM messages WHERE project_id = ?1 AND staff = 1), 0)", &p.id).count().await? >= 8 { return stop(429, "You've sent 8 messages without an answer. A moderator will read them all, so give them a moment.") }
+    c.batch(vec![
+        // One notification until someone answers, not one for each message.
+        q!(c, "INSERT INTO notifications (id, user_id, kind, title, body, url, created_at) SELECT lower(hex(randomblob(8))), id, 'talk', ?1, ?2, ?3, ?4 FROM users WHERE role != 'user' AND banned = 0 AND id != ?5 AND (SELECT asked FROM projects WHERE id = ?6) = 0",
+            cut(&format!("{} wrote about {}", u.username, p.title), 120), cut(body, 300), format!("/moderation/{}#talk", p.id), now(), &u.id, &p.id),
+        message(c, u, p, false, body)?, q!(c, "UPDATE projects SET asked = 1 WHERE id = ?", &p.id),
+    ]).await?;
+    Ok(())
+}
+
+pub async fn review(c: &Core, u: &User, p: &Project, approve: bool, note: &str) -> Res<()> {
     let note = cut(note.trim(), 1000);
     if !approve {
         if note.is_empty() { return stop(400, "Say what has to change, so the owner can fix it.") }
@@ -384,16 +415,18 @@ pub async fn review(c: &Core, p: &Project, approve: bool, note: &str) -> Res<()>
             notify_owner(c, p, "changes", &format!("{} needs changes", p.title), note, &format!("/manage/{}", p.id))?,
             q!(c, "UPDATE versions SET status = 'rejected' WHERE project_id = ? AND status = 'review'", &p.id),
             // A new version that fails review doesn't take the whole project down.
-            q!(c, "UPDATE projects SET status = CASE WHEN status = 'review' THEN 'rejected' ELSE status END, review_note = ? WHERE id = ?", note, &p.id),
+            q!(c, "UPDATE projects SET status = CASE WHEN status = 'review' THEN 'rejected' ELSE status END, review_note = ?, asked = 0 WHERE id = ?", note, &p.id),
+            message(c, u, p, true, note)?,
         ]).await?;
         return Ok(());
     }
     let list: Vec<Version> = versions_query(c, &p.id, true)?.all::<Version>().await?.into_iter().filter(|v| v.status == "review").collect();
     let waiting: Vec<&str> = list.iter().map(|v| &v.number[..]).collect();
-    let mut b = vec![notify_owner(c, p, "approved", &format!("{} is public", p.title), &if waiting.is_empty() { "A moderator approved it.".into() } else { format!("Approved: {}.", waiting.join(", ")) }, &p.url())?];
+    let mut b = vec![notify_owner(c, p, "approved", &format!("{} is public", p.title), &if !note.is_empty() { note.to_string() } else if waiting.is_empty() { "A moderator approved it.".into() } else { format!("Approved: {}.", waiting.join(", ")) }, &p.url())?];
     if p.public() { for n in &waiting { b.push(notify_followers(c, p, n)?) } }
     b.push(q!(c, "UPDATE versions SET status = 'published', published_at = ? WHERE project_id = ? AND status = 'review'", now(), &p.id));
-    b.push(q!(c, "UPDATE projects SET status = 'published', published_at = COALESCE(published_at, ?), review_note = '' WHERE id = ?", now(), &p.id));
+    b.push(q!(c, "UPDATE projects SET status = 'published', published_at = COALESCE(published_at, ?), review_note = '', asked = 0 WHERE id = ?", now(), &p.id));
+    if !note.is_empty() { b.push(message(c, u, p, true, note)?) }
     b.push(q!(c, format!("UPDATE users SET trusted = 1 WHERE {BEHIND}"), &p.owner_id));
     b.extend(went_out(c, &p.id)?);
     c.batch(b).await?;
@@ -401,10 +434,10 @@ pub async fn review(c: &Core, p: &Project, approve: bool, note: &str) -> Res<()>
     Ok(())
 }
 
-pub async fn take_down(c: &Core, p: &Project, note: &str) -> Res<()> {
+pub async fn take_down(c: &Core, u: &User, p: &Project, note: &str) -> Res<()> {
     let note = cut(note.trim(), 1000);
     if note.is_empty() { return stop(400, "Say why, so the owner knows.") }
-    c.batch(vec![q!(c, "UPDATE projects SET status = 'rejected', review_note = ? WHERE id = ?", note, &p.id), q!(c, format!("UPDATE users SET trusted = 0 WHERE {BEHIND}"), &p.owner_id),
+    c.batch(vec![q!(c, "UPDATE projects SET status = 'rejected', review_note = ?, asked = 0 WHERE id = ?", note, &p.id), message(c, u, p, true, note)?, q!(c, format!("UPDATE users SET trusted = 0 WHERE {BEHIND}"), &p.owner_id),
         notify_owner(c, p, "changes", &format!("{} was taken down", p.title), note, &format!("/manage/{}", p.id))?]).await?;
     Ok(())
 }
@@ -522,7 +555,7 @@ pub async fn put_in_list(c: &Core, l: &Collection, p: &Project, on: bool) -> Res
 
 pub async fn nightly(c: &Core) -> Res<()> {
     c.batch(vec![
-        q!(c, "DELETE FROM sessions WHERE expires_at < ?", now()), q!(c, "DELETE FROM uploads WHERE expires_at < ?", now()), q!(c, "DELETE FROM login_tickets WHERE expires_at < ?", now()), q!(c, "DELETE FROM oauth_codes WHERE expires_at < ?", now() - DAY), q!(c, "DELETE FROM oauth_tokens WHERE expires_at < ?", now()),
+        q!(c, "DELETE FROM sessions WHERE expires_at < ?", now()), q!(c, "DELETE FROM uploads WHERE expires_at < ?", now()), q!(c, "DELETE FROM login_tickets WHERE expires_at < ?", now()), q!(c, "DELETE FROM newcomers WHERE expires_at < ?", now()), q!(c, "DELETE FROM mail_links WHERE expires_at < ?", now()), q!(c, "DELETE FROM settings WHERE key LIKE 'mail:%' AND key != ?", format!("mail:{}", today())), q!(c, "DELETE FROM oauth_codes WHERE expires_at < ?", now() - DAY), q!(c, "DELETE FROM oauth_tokens WHERE expires_at < ?", now()),
         q!(c, "DELETE FROM oauth_grants WHERE created_at < ? AND NOT EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.grant_id = oauth_grants.id)", now() - DAY),
         q!(c, "DELETE FROM oauth_clients WHERE created_at < ? AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.client_id = oauth_clients.id)", now() - 7 * DAY),
         q!(c, "DELETE FROM download_log WHERE day < ?", today() - 1), q!(c, "DELETE FROM daily WHERE day < ?", today() - 400), q!(c, "DELETE FROM notifications WHERE created_at < ?", now() - 120 * DAY),

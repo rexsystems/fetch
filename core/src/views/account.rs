@@ -17,16 +17,25 @@ impl Auth {
 fn turnstile(sitekey: &str, action: &str) -> Markup { html! { @if !sitekey.is_empty() { div.cf-turnstile data-sitekey=(sitekey) data-action=(action) data-theme="auto" data-size="flexible" {} } } }
 #[inline(never)]
 fn secret(id: &str, name: &str, new: bool) -> Markup {
-    html! { span.reveal { input id=(id) name=(name) type="password" aria-label=[matches!(id, "dp" | "tp").then_some("Your password")] required minlength=(if new { "10" } else { "1" }) maxlength="200" autocomplete=(if new { "new-password" } else { "current-password" }); button type="button" data-reveal=(id) aria-pressed="false" { "Show" } } }
+    let bare = matches!(id, "dp" | "tp") || id.starts_with("lp-"); // the ones without a label above them
+    html! { span.reveal { input id=(id) name=(name) type="password" aria-label=[bare.then_some("Your password")] placeholder=[bare.then_some("Your password")] required minlength=(if new { "10" } else { "1" }) maxlength="200" autocomplete=(if new { "new-password" } else { "current-password" }); button type="button" data-reveal=(id) aria-pressed="false" { "Show" } } }
 }
 
+/// Buttons for the accounts people already have. The mark is ours, the name is theirs.
 #[inline(never)]
-pub fn auth(mode: Auth, next: &str, username: &str, sitekey: &str) -> Markup {
+fn doors(with: &[&str], q: &str) -> Markup {
+    html! { @if !with.is_empty() { div.doors { @for id in with { a.btn href={ "/login/" (id) (q) } data-hard { (i(door_icon(id))) "Continue with " (provider(id)) } } } p.or { span { "or" } } } }
+}
+fn door_icon(id: &str) -> &'static str { if id == "github" { "code" } else { "chat" } }
+
+/// `with` are the other places to log in from, `mails` is on when we can send a new password by email.
+#[inline(never)]
+pub fn auth(mode: Auth, next: &str, username: &str, sitekey: &str, with: &[&str], mails: bool) -> Markup {
     let q = if next.is_empty() { String::new() } else { format!("?next={}", enc(next)) };
     html! { div.wrap.auth {
         div.auth-form {
             h1 { (mode.title()) }
-            @if mode == Auth::Recover { p { "Use the recovery code you got when you signed up. You'll get a new code after this, and two-step login turns off." } }
+            @if mode == Auth::Recover { p { "Use the recovery code you got when you signed up. You'll get a new code after this. Two-step login turns off, and accounts you log in with, like GitHub, are disconnected." } } @else { (doors(with, &q)) }
             form.stack method="post" action={ "/" (mode.id()) (q) } data-hard {
                 (field("Username", "username", if mode == Auth::Signup { "This is public. 3 to 24 letters, numbers, dashes or underscores." } else { "" }, html! { input id="username" name="username" required autocomplete="username" autocapitalize="none" spellcheck="false" value=(username) minlength="3" maxlength="24"; }))
                 @if mode == Auth::Recover { (field("Recovery code", "code", "", html! { input id="code" name="code" required autocomplete="off" autocapitalize="none"; })) }
@@ -35,7 +44,7 @@ pub fn auth(mode: Auth, next: &str, username: &str, sitekey: &str) -> Markup {
                 (turnstile(sitekey, mode.id()))
                 button.btn.primary type="submit" { (if mode == Auth::Recover { "Save password" } else { mode.title() }) }
             }
-            p { @if mode == Auth::Login { a href={ "/signup" (q) } data-hard { "Sign up" } " or " a href="/recover" data-hard { "use a recovery code" } } @else { a href={ "/login" (q) } data-hard { "Log in instead" } } }
+            p { @if mode == Auth::Login { a href={ "/signup" (q) } data-hard { "Sign up" } " or " @if mails { a href="/forgot" data-hard { "get a new password" } } @else { a href="/recover" data-hard { "use a recovery code" } } } @else { a href={ "/login" (q) } data-hard { "Log in instead" } } }
         }
         aside.auth-side { h2 { "With an account you can" } ul {
             @for (ic, t) in [("up", "Publish plugins, mods, packs and shaders"), ("link", "Let your AI set up the drafts"), ("bell", "Hear when something you follow is updated"), ("save", "Keep a list for each of your servers"), ("key", "Release from your own scripts with an API key")] { li { (i(ic)) (t) } }
@@ -53,7 +62,38 @@ pub fn second_step(ticket: &str, next: &str) -> Markup {
 
 #[inline(never)]
 pub fn recovery(code: &str, next: &str) -> Markup {
-    html! { div.wrap.slim { h1 { "Save your recovery code" } p { "We don't have your email, so this code is the only way back in if you forget your password. It's shown once." } (copy(code)) a.btn.primary href=(next) data-hard { "I've saved it" } } }
+    html! { div.wrap.slim { h1 { "Save your recovery code" } p { "It gets you back in if you forget your password or lose the account you log in with. We show it once, and nobody can look it up for you later." } (copy(code)) a.btn.primary href=(next) data-hard { "I've saved it" } } }
+}
+
+/// The first time someone comes in through another account.
+#[inline(never)]
+pub fn newcomer(ticket: &str, name: &str, next: &str) -> Markup {
+    html! { div.wrap.slim { h1 { "Pick a username" } p { "That's all that's missing. It's public, and it goes next to everything you publish." }
+        form.stack method="post" action={ "/signup/finish?next=" (enc(next)) } data-hard { input type="hidden" name="ticket" value=(ticket);
+            (field("Username", "username", "3 to 24 letters, numbers, dashes or underscores.", html! { input id="username" name="username" required minlength="3" maxlength="24" autocomplete="username" autocapitalize="none" spellcheck="false" value=(name); }))
+            p.hint { "By signing up you agree to the " a href="/rules" { "rules" } "." } button.btn.primary type="submit" { "Create account" } }
+        p { "Already have an account here? " a href="/login?next=/settings/security" data-hard { "Log in to it" } " and connect this one under Security." }
+    } }
+}
+#[inline(never)]
+pub fn forgot(sitekey: &str, sent: bool) -> Markup {
+    html! { div.wrap.slim { @if sent {
+        h1 { "Look in your email" } p { "If that account has an email address, there's a link on its way. It works for an hour." } p { "Nothing there? The account may have no address, or the email is in your spam folder. A " a href="/recover" data-hard { "recovery code" } " always works." }
+    } @else {
+        h1 { "Forgot your password?" } p { "Type your username and we'll send a link to the email address on that account." }
+        form.stack method="post" action="/forgot" data-hard { (field("Username", "username", "", html! { input id="username" name="username" required autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="24"; })) (turnstile(sitekey, "forgot")) button.btn.primary type="submit" { "Send me a link" } }
+        p { "No email on your account? " a href="/recover" data-hard { "Use your recovery code" } "." }
+    } } }
+}
+/// What a link in an email opens. Pressing the button does it, because mail programs open links by themselves to check them.
+#[inline(never)]
+pub fn mailed(kind: &str, who: &str) -> Markup {
+    html! { div.wrap.slim { @match kind {
+        "confirm" => { h1 { "Confirm your email" } p { "Use " strong { (who) } " for your account?" } form method="post" data-hard { button.btn.primary type="submit" { "Yes, that's mine" } } }
+        "reset" => { h1 { "Set a new password" } p { "For " strong { (who) } ". Every device gets logged out, and API keys and connected AIs stop working." } form.stack method="post" data-hard { input type="hidden" name="username" autocomplete="username" value=(who); (field("New password", "password", "At least 10 characters.", secret("password", "password", true))) button.btn.primary type="submit" { "Save password" } } }
+        "stopped" => { h1 { "You won't get those anymore" } p { "News still shows up on the site, under the bell. You can turn emails back on in " a href="/settings/security" { "Settings" } "." } }
+        _ => { h1 { "Turn off emails?" } p { "We'll stop sending you news. An email you ask for yourself, like a new password, still comes." } form method="post" data-hard { button.btn.primary type="submit" { "Turn them off" } } }
+    } } }
 }
 
 #[inline(never)]
@@ -74,7 +114,7 @@ pub const TABS: &[(&str, &str, &str)] = &[("", "user", "Profile"), ("security", 
 pub enum Setting<'a> {
     Profile { invites: &'a [Project], orgs: &'a [Org], theme: &'a str, list: bool },
     /// `setup` is the secret of a second step that is being set up.
-    Security { sessions: &'a [Session], setup: Option<&'a str> },
+    Security { sessions: &'a [Session], setup: Option<&'a str>, access: &'a Access, logins: &'a [Login], with: &'a [&'a str], mails: bool },
     Orgs { orgs: &'a [Org] },
     Keys { keys: &'a [Key], new_key: Option<&'a str> },
     Ai { apps: &'a [App], base: &'a str },
@@ -102,7 +142,7 @@ pub fn settings(u: &User, s: Setting) -> Markup {
                     button.btn.primary type="submit" { "Create organization" }
                 } }))
             },
-            Setting::Security { sessions, setup } => (security(u, sessions, setup)),
+            Setting::Security { sessions, setup, access, logins, with, mails } => (security(u, sessions, setup, access, logins, with, mails)),
             Setting::Keys { keys, new_key } => (api_keys(keys, new_key)),
             Setting::Ai { apps, base } => (group("apps", "Connected AI", html! { p { "Assistants you let in. They can write drafts and suggest changes. They can't publish or delete." } }, html! {
                 @if apps.is_empty() { p { "Nothing is connected yet. Add this address to your assistant as a custom connector:" } (copy(&format!("{base}/mcp"))) p { a.go href="/connect" { "How to connect it, step by step" } } }
@@ -132,26 +172,41 @@ fn profile(u: &User, invites: &[Project], orgs: &[Org], theme: &str, list: bool)
 }
 
 #[inline(never)]
-fn security(u: &User, sessions: &[Session], setup: Option<&str>) -> Markup {
+fn security(u: &User, sessions: &[Session], setup: Option<&str>, a: &Access, logins: &[Login], with: &[&str], mails: bool) -> Markup {
     let others = sessions.iter().filter(|x| x.here == 0).count();
+    let pass = a.has_pass == 1;
+    // Someone without a password proves it's them by having logged in a moment ago.
+    let own = |id: &str| html! { @if pass { (secret(id, "password", false)) } };
     html! {
         (group("two-step", "Two-step login", html! { p { "Asks for a code from your phone, so a stolen password isn't enough." } }, html! {
-            @if u.totp_on == 1 { p.state { (i("check")) strong { "It's on." } } p { "Type your password to turn it off." } form.inline method="post" action="/settings/totp/off" { (secret("tp", "password", false)) button.btn type="submit" { "Turn off" } } }
+            @if u.totp_on == 1 { p.state { (i("check")) strong { "It's on." } } @if pass { p { "Type your password to turn it off." } } form.inline method="post" action="/settings/totp/off" { (own("tp")) button.btn type="submit" { "Turn off" } } }
             @else if let Some(sec) = setup {
                 @let (n, d) = crate::totp::qr(&crate::totp::uri(sec, &u.username));
                 div.qr data-see { svg viewBox={ "-2 -2 " (n + 4) " " (n + 4) } role="img" aria-label="QR code for your authenticator app" shape-rendering="crispEdges" { rect x="-2" y="-2" width=(n + 4) height=(n + 4) fill="#fff" {} path d=(d) fill="#0e1430" {} }
                     ol { li { "Scan this with an authenticator app. Can't scan? Type this in instead: " (copy(sec)) } li { "Type the six digits the app shows." form.inline method="post" action="/settings/totp/on" { input.code name="code" aria-label="Code from the app" required inputmode="numeric" autocomplete="one-time-code" maxlength="7"; button.btn.primary type="submit" { "Turn on" } } } } }
             } @else { p.state { (i("phone")) strong { "It's off." } } form method="post" action="/settings/totp" { button.btn.primary type="submit" { "Set it up" } } }
         }))
-        (group("password", "Password", html! { p { "Changing it logs out your other devices. If you forget it, the recovery code you saved when you signed up gets you back in." } }, html! {
-            form.stack method="post" action="/settings/password" { (field("Current password", "old", "", secret("old", "old", false))) (field("New password", "new", "At least 10 characters.", secret("new", "password", true))) button.btn.primary type="submit" { "Change password" } }
+        @if !with.is_empty() || !logins.is_empty() { (group("logins", "Other ways to log in", html! { p { "Use an account you already have instead of typing a password. We only learn its name and number there." } }, html! { ul.plain {
+            @for l in logins { li { div { strong { (provider(&l.provider)) } p.muted { (l.name) ", connected " (ago(l.created_at)) } } form method="post" action={ "/settings/logins/" (l.provider) "/remove" } data-confirm={ "Disconnect " (provider(&l.provider)) "? You can't log in with it after this." } { button.btn type="submit" { "Disconnect" } } } }
+            @for id in with.iter().filter(|w| !logins.iter().any(|l| l.provider == **w)) { li { div { strong { (provider(id)) } p.muted { "Not connected" } } form.inline method="post" action={ "/settings/logins/" (id) } { (own(&format!("lp-{id}"))) button.btn type="submit" { "Connect" } } } }
+        } })) }
+        @if mails || !a.email.is_empty() { (group("email", "Email", html! { p { "You don't have to give us one. With it you can get a new password, and news without opening the site. Nobody else sees it." } }, html! {
+            @if !a.email.is_empty() { p.state { (i("check")) strong { (a.email) } }
+                form.stack method="post" action="/settings/email/news" { fieldset.field { legend { "Email me about" } @for (v, l, d) in MAIL { label.check.option { input type="checkbox" name="mail" value=(v) checked[a.mail.split(' ').any(|m| m == *v)]; span { strong { (l) } (d) } } } } button.btn type="submit" { "Save" } } }
+            @if let Some(p) = a.pending.as_ref().filter(|p| **p != a.email) { p { "We sent a link to " strong { (p) } ". Press it to finish. Nothing there? Look in your spam folder, or send it again." } }
+            @if mails { form.stack method="post" action="/settings/email" { (field(if a.email.is_empty() { "Your email address" } else { "Use another address" }, "email", "", html! { input id="email" name="email" type="email" required maxlength="200" autocomplete="email" value=(a.pending.as_deref().unwrap_or("")); }))
+                @if pass { (field("Your password", "ep", "", secret("ep", "password", false))) } button.btn.primary[a.email.is_empty()] type="submit" { "Send me a link" } } }
+            @if !a.email.is_empty() { form method="post" action="/settings/email/remove" data-confirm="Remove your email address? You can't get a new password by email after this." { button.btn type="submit" { "Remove my address" } } }
+        })) }
+        (group("password", "Password", html! { @if pass { p { "Changing it logs out your other devices. If you forget it, the recovery code you saved when you signed up gets you back in." } } @else { p { "You don't have one yet. With one you can log in even if you lose the account you use now." } } }, html! {
+            form.stack method="post" action="/settings/password" { @if pass { (field("Current password", "old", "", secret("old", "old", false))) } (field("New password", "new", "At least 10 characters.", secret("new", "password", true))) button.btn.primary type="submit" { (if pass { "Change password" } else { "Set a password" }) } }
         }))
         (group("devices", "Where you're logged in", html! { p { "Something here you don't recognise? Log it out, then change your password." } }, html! {
             ul.plain { @for x in sessions { li { div { strong { (x.agent) } p.muted { "Since " (ago(x.created_at)) } } @if x.here == 1 { span.tag.tag-published { "This device" } } @else { form method="post" action="/settings/sessions/end" data-gone="li" { input type="hidden" name="id" value=(x.id); button.btn type="submit" { "Log out" } } } } } }
             @if others > 1 { form method="post" action="/settings/sessions/end" data-confirm="Log out everywhere except here?" { input type="hidden" name="id" value="others"; button.btn type="submit" { "Log out everywhere else" } } }
         }))
         (group("remove", "Delete account", html! { p { "Deletes your account, every project you own and every file. This can't be undone." } }, html! {
-            form method="post" action="/settings/delete" data-hard { p { "Type your password to confirm." } div.inline { (secret("dp", "password", false)) button.btn.bad type="submit" { "Delete account" } } }
+            form method="post" action="/settings/delete" data-hard { @if pass { p { "Type your password to confirm." } } @else { p { "Type your username to confirm." } } div.inline { @if pass { (secret("dp", "password", false)) } @else { input name="confirm" aria-label="Your username" required autocomplete="off" autocapitalize="none" spellcheck="false"; } button.btn.bad type="submit" { "Delete account" } } }
         }))
     }
 }
@@ -191,28 +246,30 @@ fn import(code: &str, modrinth: Option<&[Offer]>) -> Markup {
 // ---------------------------------------------------------------- moderation
 
 #[inline(never)]
-pub fn moderation(queue: &[Project], reports: &[ReportRow]) -> Markup {
+pub fn moderation(queue: &[Project], asked: &[Project], reports: &[ReportRow]) -> Markup {
     let why = |r: &str| match r { "malware" => "Harmful", "stolen" => "Someone else's work", "ai" => "AI not labelled", _ => "Other" };
     html! { div.wrap.band { h1 { "Moderation" }
         section { h2 { "Waiting for review" } @if queue.is_empty() { p.muted { "Nothing is waiting." } } @else { ul.rows.cards { @for p in queue { li.row { (art(p, false)) (project_icon(p, Pic::M, false)) div.row-main { h3 { a.cover href={ "/moderation/" (p.id) } { (p.title) } } p.by { (p.kind.one()) " by " (p.owner) } p.sum { (p.summary) } div.tags { (ai_tag(p)) @if p.public() { span.tag { "New version of a public project" } } } } div.row-end { p.muted { "Changed " (ago(p.updated_at)) } } } } } } }
+        @if !asked.is_empty() { section { h2 { "Waiting for an answer" } ul.minis { @for p in asked { li.mini { (project_icon(p, Pic::M, false)) div { a.cover href={ "/moderation/" (p.id) "#talk" } { (p.title) } p { "From " (p.owner) } } } } } } }
         section { h2 { "Reports" } @if reports.is_empty() { p.muted { "No open reports." } } @else { ul.plain { @for r in reports { li { div { a.strong href={ "/moderation/" (r.project_id) } { (r.title) } p { (why(&r.reason)) ", from " (r.reporter) " " (ago(r.created_at)) } p { (r.body) } } form method="post" action={ "/moderation/reports/" (r.id) } data-gone="li" { button.btn type="submit" { "Mark as handled" } } } } } } }
     } }
 }
 
 #[inline(never)]
-pub fn review(p: &Project, versions: &[Version], body: &str, owner: &User, admin: bool) -> Markup {
+pub fn review(p: &Project, versions: &[Version], messages: &[Message], body: &str, owner: &User, admin: bool) -> Markup {
     let waiting: Vec<&Version> = versions.iter().filter(|v| v.status == "review").collect();
     let seen = waiting.iter().map(|v| v.sha512.as_deref().unwrap_or("")).collect::<Vec<_>>().join(",");
     let show: Vec<&Version> = if waiting.is_empty() { versions.iter().take(20).collect() } else { waiting.clone() };
     html! { div.wrap.narrow {
         p { a.back href="/moderation" { (icon("left", 10)) "Moderation" } }
-        header.project-head { (project_icon(p, Pic::L, true)) div { h1 { (p.title) } p { (p.summary) } div.tags { (status_tag(&p.status)) span.tag { (p.kind.one()) } span.tag { (if p.ai_stated == 1 { ai(&p.ai) } else { "AI use not stated" }) } span.tag { (license(&p.license)) } } } }
+        header.project-head { (project_icon(p, Pic::L, true)) div { h1 { (p.title) } p { (p.summary) } div.tags { (status_tag(&p.status)) span.tag { (p.kind.one()) } span.tag { (if p.ai_stated == 1 { ai(&p.ai) } else { "AI use not stated" }) } (side_tag(p)) span.tag { (license(&p.license)) } } } }
         p { "By " a href={ "/user/" (p.owner) } { (p.owner) } ", " (match p.created_via.as_str() { "mcp" => "drafted by AI", "import" => "imported", "api" => "made through the API", _ => "made on the site" }) ". " (p.ai_note) }
         section { h2 { (if waiting.is_empty() { "Files" } else { "Files waiting" }) } @for v in show { div.panel { h3 { (v.number) " " (status_tag(&v.status)) } @if v.file_id.is_some() { p { a href=(v.dl()) download data-dl { (v.file_name.as_deref().unwrap_or("")) } " (" (size(v.file_size.unwrap_or(0))) ")" } } (findings(v)) } } }
         section { h2 { "Page" } div.prose.panel { (PreEscaped(body)) } }
+        section id="talk" { h2 { "Conversation" } (talk(messages, &format!("/moderation/{}/talk", p.id), true)) }
         section.panel { h2 { "Decide" } form.stack method="post" action={ "/moderation/" (p.id) } {
             input type="hidden" name="seen" value=(seen);
-            (field("Note to the owner", "note", "Needed when you ask for changes or take it down.", html! { textarea id="note" name="note" rows="3" maxlength="1000" {} }))
+            (field("Note to the owner", "note", "Needed when you ask for changes or take it down. It goes into the conversation too.", html! { textarea id="note" name="note" rows="3" maxlength="1000" {} }))
             div.buttons { @if p.status == "review" || !waiting.is_empty() { button.btn.primary name="do" value="approve" type="submit" { "Approve" } button.btn name="do" value="reject" type="submit" { "Ask for changes" } } @if p.public() { button.btn.bad name="do" value="takedown" type="submit" { "Take down" } } }
         } }
         @if admin && owner.role == "user" { section { h2 { "The author" } p { (owner.username) (if owner.trusted == 1 { " is trusted: clean files go public without review." } else { " isn't trusted yet: everything gets reviewed." }) }

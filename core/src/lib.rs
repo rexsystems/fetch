@@ -1,6 +1,7 @@
 //! Everything about Fetch that doesn't need Cloudflare. It builds and tests on any machine.
 pub mod catalog;
 pub mod input;
+pub mod made;
 pub mod markdown;
 pub mod model;
 pub mod readme;

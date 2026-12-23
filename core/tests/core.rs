@@ -178,3 +178,40 @@ fn readme_words_survive() {
     assert_eq!(markdown::plain("## New\n\n- Faster & smaller\n- `/duel <player>`\n\n<script>x</script>\n\nDone **now**."), "New\n- Faster & smaller\n- /duel <player>\nDone now.");
     assert_eq!(markdown::plain("<h2>New</h2><ul><li>One</li><li>Two</li></ul>"), "New\n- One\n- Two");
 }
+
+#[test]
+fn draws_an_icon_for_every_title() {
+    for (t, l) in [("RexRankMenu", "RRM"), ("RexAFKZone", "RAZ"), ("RexTrade", "RTR"), ("RexEnvoys", "REN"), ("Lootify", "LT"), ("Tomb of the King", "TKN"), ("A", "A"), ("The Of", "TOF"), ("Simple Voice Chat Plus", "SVC")] {
+        assert_eq!(fetch_core::made::letters(t).as_deref(), Some(l), "{t}");
+        let key = fetch_core::made::key(t).unwrap();
+        assert!(fetch_core::made::draw(key.strip_prefix("made/").unwrap()).unwrap().starts_with("<svg "), "{key}");
+    }
+    for t in ["日本語", "", "!!!", "Дом 2"] { assert_eq!(fetch_core::made::key(t), None, "{t}") }
+    for bad in ["", "A", "A9.svg", "a1.svg", "ABCD1.svg", "é1.svg", "1.svg", "<>1.svg", "AB1", ".svg", "é.svg"] { assert_eq!(fetch_core::made::draw(bad), None, "{bad}") }
+}
+
+#[test]
+fn reads_where_a_mod_goes_and_what_a_modpack_holds() {
+    let side = |file: &str, body: &str| check(Kind::Mod, &[(file, body)]).detected.side;
+    assert_eq!(side("fabric.mod.json", r#"{"id":"a","environment":"client"}"#).as_deref(), Some("client"));
+    assert_eq!(side("fabric.mod.json", r#"{"id":"a","environment":"*"}"#), None);
+    assert_eq!(side("META-INF/mods.toml", "clientSideOnly=true\n[[mods]]\nmodId=\"a\"").as_deref(), Some("client"));
+    assert_eq!(side("META-INF/neoforge.mods.toml", "[[mods]]\nmodId=\"a\"\n[[dependencies.a]]\nmodId=\"minecraft\"\nside=\"BOTH\"\n[[dependencies.a]]\nmodId=\"b\"\nside=\"CLIENT\""), None);
+    let index = r#"{"name":"P","versionId":"1","dependencies":{"minecraft":"1.21.4","fabric-loader":"0.16"},"files":[
+        {"path":"mods/sodium-fabric-0.5.8+mc1.20.jar","hashes":{"sha512":"AB"},"env":{"client":"required","server":"unsupported"},"downloads":["https://cdn.modrinth.com/data/AANobbMI/versions/x/s.jar"]},
+        {"path":"shaderpacks/Nice_Shader_v2.zip","env":{"client":"optional"},"downloads":["https://github.com/a/b/x.zip"]},
+        {"path":"config/x.json","downloads":["https://github.com/a/b/x.json"]}, {"path":"mods/../../x.jar","downloads":[]}, {"path":7}]}"#;
+    let c = check(Kind::Modpack, &[("modrinth.index.json", index), ("overrides/mods/own-mod.jar", "x"), ("overrides/config/a.txt", "x")]).detected.contents;
+    let short: Vec<_> = c.iter().map(|p| (p.name.as_str(), p.kind.as_str(), p.optional, p.bundled)).collect();
+    assert_eq!(short, [("Sodium", "mod", false, false), ("Nice Shader", "shader", true, false), ("Own mod", "mod", false, true)]);
+    assert_eq!((c[0].modrinth.as_str(), c[0].sha512.as_str(), c[1].modrinth.as_str()), ("AANobbMI", "ab", ""));
+}
+
+#[test]
+fn checks_email_addresses_and_writes_emails_safely() {
+    for ok in ["a@b.co", " Some.One+x@Mail.Example.COM "] { assert!(input::email(ok).is_ok(), "{ok}") }
+    assert_eq!(input::email("A.b@EXAMPLE.com").unwrap(), "A.b@example.com");
+    for bad in ["", "a", "a@b", "@b.co", "a@b..co", "a@b.co, c@d.ee", "a b@c.de", "a@b.co\nBcc: x@y.zz", "<a@b.co>", "a@@b.co", "a@-b.co"] { assert!(input::email(bad).is_err(), "{bad}") }
+    let (html, text) = views::mail::letter(&views::mail::Letter { title: "<script>x</script>", lines: &["a & b"], button: Some(("Go", "https://x.y/?a=1&b=2")), items: &[("T<i>", "body", "https://x.y")], stop: Some("https://x.y/stop") }, "https://x.y");
+    assert!(!html.contains("<script>") && !html.contains("<i>") && html.contains("a &amp; b") && text.contains("https://x.y/?a=1&b=2") && text.contains("https://x.y/stop"));
+}

@@ -9,6 +9,9 @@
   "routes": [{ "pattern": "fetch.rexsystems.me", "custom_domain": true }],
   // The sitekey is public. Its secret is TURNSTILE_SECRET, set on the Worker.
   "vars": { "BASE_URL": "https://fetch.rexsystems.me", "TURNSTILE_SITEKEY": "0x4AAAAAAG9A4uN90gtxL3aA",
+    // Email goes out through Resend, once RESEND_KEY is set on the Worker. Its free plan sends 100 a day.
+    // Logging in with GitHub or Discord needs GITHUB_ID and GITHUB_SECRET, or DISCORD_ID and DISCORD_SECRET, set the same way.
+    "MAIL_FROM": "Fetch <hello@fetch.rexsystems.me>", "MAIL_A_DAY": "100",
     // Counts visits with Umami. Leave these out to count nothing.
     "UMAMI_SCRIPT": "https://stats.694206767.xyz/script.js", "UMAMI_ID": "ac7bee9a-7f36-4b6c-b7e5-56db2359ff11" },
   "assets": { "directory": "./dist/site", "binding": "ASSETS" },

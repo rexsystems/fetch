@@ -88,15 +88,15 @@ async fn call(c: &Core, u: &User, name: &str, a: Value) -> Res<Value> {
     #[derive(Deserialize)] struct Ref { project: String }
     match name {
         "search_projects" => {
-            #[derive(Deserialize, Default)] #[serde(default)] struct A { query: String, r#type: Option<Kind>, categories: Vec<String>, loaders: Vec<String>, game_versions: Vec<String>, ai: String, sort: String, page: i64 }
+            #[derive(Deserialize, Default)] #[serde(default)] struct A { query: String, r#type: Option<Kind>, categories: Vec<String>, loaders: Vec<String>, game_versions: Vec<String>, ai: String, side: String, sort: String, page: i64 }
             let a: A = args(a)?;
-            let r = search(c, &Search { q: a.query, kind: a.r#type, categories: a.categories, loaders: a.loaders, games: a.game_versions, license: String::new(), ai: a.ai, sort: a.sort, page: a.page, limit: 15 }).await?;
+            let r = search(c, &Search { q: a.query, kind: a.r#type, categories: a.categories, loaders: a.loaders, games: a.game_versions, license: String::new(), ai: a.ai, side: a.side, sort: a.sort, page: a.page, limit: 15 }).await?;
             Ok(json!({ "total": r.total, "page": r.page, "pages": r.pages, "projects": r.list.iter().map(|p| brief(c, p)).collect::<Vec<_>>() }))
         }
         "get_project" => {
             let p = get_project(c, &args::<Ref>(a)?.project, Some(u)).await?;
             let (v, t) = (versions(c, &p, Some(u)).await?, tags_of(c, &p).await?);
-            Ok(with(brief(c, &p), json!({ "description": p.body, "links": p.links(), "ai_note": p.ai_note, "categories": t.category, "waiting_for_owner": if p.mine == 1 { p.pending() } else { None }, "versions": v.iter().take(15).map(|v| version_info(c, v)).collect::<Vec<_>>() })))
+            Ok(with(brief(c, &p), json!({ "description": p.body, "links": p.links(), "ai_note": p.ai_note, "side": (!p.side.is_empty()).then_some(&p.side), "categories": t.category, "waiting_for_owner": if p.mine == 1 { p.pending() } else { None }, "versions": v.iter().take(15).map(|v| version_info(c, v)).collect::<Vec<_>>() })))
         }
         "list_my_projects" => Ok(json!({ "account": u.username, "projects": projects_of(c, &u.id, true).await?.iter().map(|p| with(brief(c, p), json!({ "status": p.status, "edit": edit(c, p), "review_note": p.review_note }))).collect::<Vec<_>>() })),
         "get_options" => Ok(options(&games(c).await?)),
@@ -178,7 +178,7 @@ fn decode(s: &str) -> Res<Vec<u8>> { match unbase64(s) { Some(b) => Ok(b), None 
 pub fn options(known: &[String]) -> Value {
     let map = |l: &[(&str, &str)]| l.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<serde_json::Map<_, _>>();
     let per = |f: &dyn Fn(Kind) -> Value| KINDS.iter().map(|k| (k.id().to_string(), f(*k))).collect::<serde_json::Map<_, _>>();
-    json!({ "types": per(&|k| json!(k.one())), "categories": per(&|k| Value::Object(map(k.categories()))), "loaders": per(&|k| json!(k.loaders())), "licenses": map(LICENSES), "channels": CHANNELS.iter().map(|c| c.0).collect::<Vec<_>>(), "ai": map(AI), "game_versions": known })
+    json!({ "types": per(&|k| json!(k.one())), "categories": per(&|k| Value::Object(map(k.categories()))), "loaders": per(&|k| json!(k.loaders())), "licenses": map(LICENSES), "sides": SIDES.iter().map(|s| (s.0.to_string(), json!(format!("{}. {}", s.1, s.2)))).collect::<serde_json::Map<_, _>>(), "channels": CHANNELS.iter().map(|c| c.0).collect::<Vec<_>>(), "ai": map(AI), "game_versions": known })
 }
 
 fn tools() -> Vec<Value> {
@@ -191,18 +191,19 @@ fn tools() -> Vec<Value> {
     let ai_level = pick(&["none", "assisted", "generated"], "How much AI made the work itself");
     let license = pick(&LICENSES.iter().map(|l| l.0).collect::<Vec<_>>(), "What others may do with it");
     let links = json!({ "type": "object", "properties": { "source": s("Source code"), "issues": s("Issue tracker"), "wiki": s("Wiki or docs"), "discord": s("Discord invite") }, "description": "All of them start with https://" });
+    let side = pick(&SIDES.iter().map(|s| s.0).collect::<Vec<_>>(), "Mods only: where it has to be installed. Needed before a mod can be published");
     let channel = pick(&["release", "beta", "alpha"], "");
     let tool = |name: &str, title: &str, read: bool, about: &str, props: Value, need: &[&str]| json!({ "name": name, "title": title, "description": about, "inputSchema": { "type": "object", "properties": props, "required": need },
         "annotations": { "title": title, "readOnlyHint": read, "destructiveHint": false, "openWorldHint": name == "attach_from_github" } });
     vec![
         tool("search_projects", "Search projects", true, "Search public plugins, mods, modpacks, resource packs, datapacks and shaders.", json!({ "query": s(""), "type": pick(&kinds, ""), "categories": many(""), "loaders": some(&loaders, "Matches any of these"), "game_versions": many("Matches any of these, like 1.21.4"),
-            "ai": pick(&["none", "not-generated", "generated"], "Leave out to include everything"), "sort": pick(&SORTS.iter().map(|s| s.0).collect::<Vec<_>>(), ""), "page": { "type": "integer", "minimum": 1 } }), &[]),
+            "ai": pick(&["none", "not-generated", "generated"], "Leave out to include everything"), "side": pick(&["client", "server", "both"], "Mods only: who has to install it"), "sort": pick(&SORTS.iter().map(|s| s.0).collect::<Vec<_>>(), ""), "page": { "type": "integer", "minimum": 1 } }), &[]),
         tool("get_project", "Read a project", true, "Full details and versions of a public project, or of one of the person's own drafts.", json!({ "project": s("Slug or id") }), &["project"]),
         tool("list_my_projects", "List my projects", true, "The person's own projects, drafts included.", json!({}), &[]),
         tool("get_options", "Get valid values", true, "Categories, licenses, loaders and Minecraft versions you can use in drafts.", json!({}), &[]),
         tool("create_project", "Create a draft project", false, "Make a private draft. Only the person can see it until they publish it.", json!({ "type": pick(&kinds, ""), "title": s("3 to 64 characters"), "summary": s("One plain sentence of 10 to 200 characters, shown in search"), "description": s("The page itself, in Markdown: what it does, how to install it, commands, permissions, config"),
-            "slug": s("Address, like my-plugin. Made from the title if left out"), "categories": many("Up to 4, from get_options"), "license": license.clone(), "links": links.clone(), "ai": ai_level.clone(), "ai_note": s("What AI did, in a sentence") }), &["type", "title", "summary", "description", "categories", "license", "ai"]),
-        tool("update_project", "Edit a project", false, "Change a draft. If the project is already public or in review, the changes are saved as suggestions the owner has to accept.", json!({ "project": s("Slug or id"), "title": s(""), "summary": s(""), "description": s(""), "categories": many(""), "license": license, "links": links, "ai": ai_level, "ai_note": s("") }), &["project"]),
+            "slug": s("Address, like my-plugin. Made from the title if left out"), "categories": many("Up to 4, from get_options"), "license": license.clone(), "links": links.clone(), "ai": ai_level.clone(), "ai_note": s("What AI did, in a sentence"), "side": side.clone() }), &["type", "title", "summary", "description", "categories", "license", "ai"]),
+        tool("update_project", "Edit a project", false, "Change a draft. If the project is already public or in review, the changes are saved as suggestions the owner has to accept.", json!({ "project": s("Slug or id"), "title": s(""), "summary": s(""), "description": s(""), "categories": many(""), "license": license, "links": links, "ai": ai_level, "ai_note": s(""), "side": side }), &["project"]),
         tool("create_version", "Create a draft version", false, "Add a version to one of the person's projects. It stays a draft until they publish it.", json!({ "project": s("Slug or id"), "number": s("Like 1.2.0"), "channel": channel.clone(), "changelog": s("Markdown"), "loaders": some(&loaders, "What it runs on. Not for resource packs and datapacks"), "game_versions": many("Only versions it really supports") }), &["project", "number", "game_versions"]),
         tool("update_version", "Edit a draft version", false, "Change a version that isn't public yet.", json!({ "version_id": s(""), "number": s(""), "channel": channel, "changelog": s(""), "loaders": some(&loaders, ""), "game_versions": many("") }), &["version_id"]),
         tool("build_pack", "Build a pack from files", false, "Zip the files you give into a resource pack, datapack, shader or modpack, check it, and attach it to a draft version. Resource packs and datapacks need pack.mcmeta at the top level. Replaces the version's current file. Up to 8 MB in total.",

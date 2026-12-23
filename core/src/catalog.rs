@@ -94,11 +94,24 @@ pub fn license(id: &str) -> &str { label_in(LICENSES, id).unwrap_or(id) }
 
 pub const AI: Pairs = &[("none", "No AI"), ("assisted", "AI-assisted"), ("generated", "Made with AI")];
 pub fn ai(id: &str) -> &str { label_in(AI, id).unwrap_or(id) }
+/// Where a mod has to be installed.
+pub const SIDES: &[(&str, &str, &str)] = &[
+    ("client", "Client only", "Players install it. It works on any server."), ("server", "Server only", "The server installs it. Players join without it."),
+    ("both", "Client and server", "It has to be on both."), ("either", "Client or server", "It works on one of them alone."),
+];
+pub fn side(id: &str) -> Option<&'static str> { SIDES.iter().find(|s| s.0 == id).map(|s| s.1) }
+pub const SIDE_FILTERS: Pairs = &[("client", "Only players need it"), ("server", "Only the server needs it"), ("both", "Needed on both")];
 pub const CHANNELS: Pairs = &[("release", "Release"), ("beta", "Beta"), ("alpha", "Alpha")];
 pub fn channel(id: &str) -> &str { label_in(CHANNELS, id).unwrap_or(id) }
 pub const SORTS: Pairs = &[("relevance", "Best match"), ("trending", "Trending"), ("downloads", "Downloads"), ("follows", "Followers"), ("newest", "Newest"), ("updated", "Recently updated")];
 pub const AI_FILTERS: Pairs = &[("not-generated", "Hide made with AI"), ("none", "Only no AI"), ("generated", "Only made with AI")];
 pub const REPORTS: Pairs = &[("malware", "It's harmful to servers or players"), ("stolen", "It's someone else's work"), ("ai", "AI use isn't labelled"), ("other", "Something else")];
+
+/// Where people can log in from.
+pub const PROVIDERS: Pairs = &[("github", "GitHub"), ("discord", "Discord")];
+pub fn provider(id: &str) -> &str { label_in(PROVIDERS, id).unwrap_or(id) }
+/// What we may email about.
+pub const MAIL: &[(&str, &str, &str)] = &[("work", "Your own projects", "Reviews, answers from moderators, invitations and what your AI suggests."), ("updates", "New versions of what you follow", "At most once a day, in the evening.")];
 
 /// What a key may do. Publishing is its own box to tick, so a leaked CI key for drafts stays harmless.
 pub const SCOPES: &[(&str, &str, &str)] = &[

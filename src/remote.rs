@@ -4,7 +4,7 @@ use crate::projects::*;
 use crate::q;
 use fetch_core::catalog::*;
 use fetch_core::model::*;
-use fetch_core::scan::Library;
+use fetch_core::scan::{Library, Part};
 use fetch_core::util::*;
 use fetch_core::{Fail, readme};
 use futures_util::StreamExt;
@@ -105,7 +105,7 @@ async fn import_repo(c: &Core, u: &User, job: &Job) -> Res<(String, String)> {
     let summary = Some(readme::summary(&body)).filter(|s| s.chars().count() >= 10).unwrap_or_else(|| cut(&format!("Imported from github.com/{repo}"), 200).into());
     let p = create_project(c, u, NewProject { r#type: kind, slug: Some(name.into()), page: ProjectPatch {
         title: Some(format!("{:-<3}", cut(name, 64))), summary: Some(summary), body: Some(cut(&body, 50_000).into()), categories: Some(json_list(&job.categories).into_iter().filter(|x| kind.category(x).is_some()).collect()),
-        license: Some(readme::license(&license?.unwrap_or_default()).into()), links: Some(Links { source: format!("https://github.com/{repo}"), issues: format!("https://github.com/{repo}/issues"), ..Default::default() }), ai: Some(job.ai.clone().unwrap_or("none".into())), ai_note: None,
+        license: Some(readme::license(&license?.unwrap_or_default()).into()), links: Some(Links { source: format!("https://github.com/{repo}"), issues: format!("https://github.com/{repo}/issues"), ..Default::default() }), ai: Some(job.ai.clone().unwrap_or("none".into())), side: None, ai_note: None,
     } }, Via::Import).await?;
     q!(c, "UPDATE imports SET project_id = ? WHERE id = ?", &p.id, &job.id).run().await?;
     let rest = async {
@@ -133,7 +133,7 @@ async fn import_repo(c: &Core, u: &User, job: &Job) -> Res<(String, String)> {
 #[derive(Deserialize)]
 pub struct MrProject {
     pub id: String, slug: String, project_type: String, pub title: String, description: String, #[serde(default)] body: String, #[serde(default)] categories: Vec<String>, #[serde(default)] loaders: Vec<String>, icon_url: Option<String>, license: Option<MrLicense>,
-    source_url: Option<String>, issues_url: Option<String>, wiki_url: Option<String>, discord_url: Option<String>, downloads: i64,
+    source_url: Option<String>, issues_url: Option<String>, wiki_url: Option<String>, discord_url: Option<String>, downloads: i64, #[serde(default)] client_side: String, #[serde(default)] server_side: String,
 }
 #[derive(Deserialize)] struct MrFile { url: String, filename: String, primary: bool }
 #[derive(Deserialize)] struct MrVersion { version_number: String, version_type: String, changelog: Option<String>, game_versions: Vec<String>, loaders: Vec<String>, date_published: String, files: Vec<MrFile> }
@@ -143,6 +143,22 @@ async fn mr<T: serde::de::DeserializeOwned>(path: &str) -> Res<T> {
     match r.status_code() { 200 => Ok(r.json().await?), 404 => stop(404, "Modrinth doesn't know that name."), _ => stop(400, "Modrinth isn't answering right now. Try again in a minute.") }
 }
 /// Proof of ownership: this code has to be in the Modrinth profile's bio.
+/// Gives the things in a modpack their real names and pages. Whatever stays unknown keeps the name of its file.
+pub async fn name_parts(c: &Core, list: &mut [Part]) {
+    #[derive(Deserialize)] struct Ours { sha512: String, title: String, slug: String, kind: Kind }
+    #[derive(Deserialize)] struct Theirs { id: String, slug: String, title: String, project_type: String }
+    let ours = async { q!(c, "SELECT f.sha512, p.title, p.slug, p.kind FROM files f JOIN versions v ON v.id = f.version_id JOIN projects p ON p.id = v.project_id WHERE v.status = 'published' AND p.status = 'published' AND f.sha512 IN (SELECT value FROM json_each(?))", serde_json::to_string(&list.iter().map(|x| &x.sha512).filter(|h| !h.is_empty()).collect::<Vec<_>>())?).all::<Ours>().await };
+    let ours = ours.await.unwrap_or_else(|e| { console_error!("parts: {e:?}"); vec![] });
+    let mut ids: Vec<String> = list.iter().map(|x| x.modrinth.clone()).filter(|x| !x.is_empty()).collect();
+    ids.sort(); ids.dedup();
+    let mut theirs: Vec<Theirs> = vec![];
+    for some in ids.chunks(150).take(4) { match mr::<Vec<Theirs>>(&format!("/projects?ids={}", enc(&serde_json::to_string(some).unwrap_or_default()))).await { Ok(l) => theirs.extend(l), Err(e) => console_warn!("parts: {e:?}") } }
+    for x in list.iter_mut() {
+        if let Some(p) = ours.iter().find(|p| p.sha512 == x.sha512) { x.name = p.title.clone(); x.url = format!("/{}/{}", p.kind.id(), p.slug) }
+        else if let Some(p) = theirs.iter().find(|p| p.id == x.modrinth) { x.name = cut(&p.title, 80).into(); if p.slug.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.!@$()`+,".contains(&b)) && p.project_type.bytes().all(|b| b.is_ascii_lowercase()) { x.url = format!("https://modrinth.com/{}/{}", p.project_type, p.slug) } }
+        x.modrinth.clear(); x.sha512.clear();
+    }
+}
 pub async fn modrinth_code(c: &Core, u: &User) -> Res<String> {
     let salt: Option<String> = q!(c, "SELECT value FROM settings WHERE key = 'ip_salt'").value("value").await?;
     Ok(format!("fetch-{}", &sha256(&format!("modrinth:{}:{}", salt.unwrap_or_default(), u.id))[..12]))
@@ -154,6 +170,9 @@ pub async fn link_modrinth(c: &Core, u: &User, name: &str) -> Res<()> {
     if !w.bio.unwrap_or_default().contains(&modrinth_code(c, u).await?) { return stop(400, format!("The code isn't in {}'s Modrinth bio yet. Save your profile there, then try again.", w.username)) }
     q!(c, "UPDATE users SET modrinth_user = ? WHERE id = ?", w.id, &u.id).run().await?;
     Ok(())
+}
+fn mr_side(client: &str, server: &str) -> Option<String> {
+    Some(match (client, server) { ("required" | "optional", "unsupported") => "client", ("unsupported", "required" | "optional") => "server", ("required", "optional") => "client", ("optional", "required") => "server", ("required", "required") => "both", ("optional", "optional") => "either", _ => return None }.into())
 }
 fn mr_kind(p: &MrProject) -> Option<Kind> {
     let any = |k: Kind| p.loaders.iter().any(|l| k.loaders().contains(&l.as_str()));
@@ -179,7 +198,7 @@ pub async fn import_modrinth(c: &Core, u: &User, id: &str, ai: &str) -> Res<Proj
     cats.sort(); cats.dedup(); cats.truncate(4);
     let p = create_project(c, u, NewProject { r#type: kind, slug: None, page: ProjectPatch {
         title: Some(cut(&s.title, 64).into()), summary: Some(format!("{:.<10}", cut(&s.description, 200))), body: Some(cut(&s.body, 50_000).into()), categories: Some(cats), license: Some(readme::license_id(&s.license.map(|l| l.id).unwrap_or_default()).into()),
-        links: Some(Links { source: link(s.source_url), issues: link(s.issues_url), wiki: link(s.wiki_url), discord: link(s.discord_url) }), ai: Some(ai.into()), ai_note: None,
+        links: Some(Links { source: link(s.source_url), issues: link(s.issues_url), wiki: link(s.wiki_url), discord: link(s.discord_url) }), ai: Some(ai.into()), ai_note: None, side: if kind == Kind::Mod { mr_side(&s.client_side, &s.server_side) } else { None },
     } }, Via::Import).await?;
     let _ = s.slug;
     if let Some(i) = &s.icon_url { match fetch_from(i, &["cdn.modrinth.com"], MAX_IMAGE as u64).await { Ok(d) => { let _ = set_icon(c, &p, d, Via::Import).await; } Err(e) => console_warn!("icon import: {e:?}") } }

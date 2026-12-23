@@ -4,6 +4,8 @@ mod auth;
 mod auto;
 mod core;
 mod heavy;
+mod logins;
+mod mail;
 mod mcp;
 mod oauth;
 mod orgs;
@@ -26,6 +28,7 @@ async fn scheduled(e: ScheduledEvent, env: Env, _: ScheduleContext) {
     let log = |what: &str, r: core::Res<()>| if let Err(e) = r { console_error!("{what}: {e:?}") };
     let c = match Core::new(env) { Ok(c) => c, Err(Oops::Bug(m)) => return console_error!("timer: {m}"), Err(_) => return };
     if e.cron() == "17 3 * * *" { return log("nightly", projects::nightly(&c).await) }
+    log("mail", mail::news(&c).await);
     log("imports", remote::run_imports(&c, 3).await);
     // Its own object, because reading releases and files takes longer than a timer gets.
     log("releases", c.ask::<bool>("sync", "sync", &"").await.map(|_| ()));

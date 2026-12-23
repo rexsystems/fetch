@@ -194,7 +194,7 @@ const call = async (k, method, path, body, type) => { const r = await fetch(`${B
 const kRead = await key(alice, ["read"]), kDraft = await key(alice, ["read", "drafts"]), kAll = await key(alice, ["read", "drafts", "publish", "social", "delete"]);
 ok((await call(kRead, "GET", "/me")).j.username === alice.name && (await call("fetch_" + "b".repeat(40), "GET", "/me")).s === 401, "a key says whose it is");
 ok((await call(kRead, "POST", "/project", { type: "mod" })).s === 403, "a key can only do what it was made for");
-let a = await call(kDraft, "POST", "/project", { type: "mod", title: `Fast Pipes ${tag}`, summary: "Pipes that move items without lag.", description: "Pipes that move items without lag. Put it in your mods folder.", categories: ["storage"], license: "MIT", ai: "none" });
+let a = await call(kDraft, "POST", "/project", { type: "mod", title: `Fast Pipes ${tag}`, summary: "Pipes that move items without lag.", description: "Pipes that move items without lag. Put it in your mods folder.", categories: ["storage"], license: "MIT", ai: "none", side: "either" });
 ok(a.s === 201 || a.s === 200, "start a mod through the API", JSON.stringify(a)); const mslug = a.j.slug ?? a.j.project?.slug;
 const fabric = (v, more = {}) => zipSync({ "fabric.mod.json": strToU8(JSON.stringify({ schemaVersion: 1, id: "fastpipes", version: v, name: "Fast Pipes", depends: { minecraft: ">=1.21.4", "fabric-api": "*" } })), "a/B.class": strToU8("fine" + v), ...more }, { mtime: "2026-01-02" });
 a = await call(kDraft, "PUT", `/project/${mslug}/release?name=pipes.jar`, fabric("1.0.0"), "application/octet-stream");
@@ -260,6 +260,43 @@ for (const w of ["https://evil.com/api/webhooks/123456789012345678/" + "a".repea
 ok((await alice.post("/manage/bulk", { project: plug, do: "ai:assisted" })).s === 303 && (await (await fetch(`${B}/api/v1/project/${plug}`, { headers: { Authorization: `Bearer ${token}` } })).json()).ai === "assisted", "label several at once");
 r = await anonC.get("/check");
 ok(r.s === 200 && /connect-src 'self'[^;]*https:\/\/api\.modrinth\.com/.test(r.h.get("content-security-policy")) && !/modrinth/.test((await anonC.get("/rules")).h.get("content-security-policy")), "only the server check may ask Modrinth");
+
+// --- drawn icons, a mod's side, what a modpack holds, and talking to a moderator
+r = await anonC.get("/made/RRM3.svg"); ok(r.s === 200 && r.h.get("content-type") === "image/svg+xml" && r.t.startsWith("<svg"), "icons are drawn");
+ok((await anonC.get("/made/%3Csvg%3E1.svg")).s === 404, "only from letters");
+r = await alice.post("/new", { type: "mod", title: `Zoom ${tag}`, summary: "Zoom in with a key press.", ai: "none" });
+const zoom = r.loc.match(/manage\/(\w+)/)[1], zpage = { title: `Zoom ${tag}`, summary: "Zoom in with a key press.", body: "x".repeat(60), categories: ["utility"], ai: "none", ai_note: "", license: "MIT", link_source: "", link_issues: "", link_wiki: "", link_discord: "" };
+await alice.post(`/manage/${zoom}`, zpage);
+const zv = JSON.parse((await alice.post(`/manage/${zoom}/versions/new`, { number: "1.0", channel: "release", loaders: ["fabric"], game_versions: ["1.21.4"], changelog: "" }, { Accept: "application/json" })).t).url;
+const zoomJar = (env, cls = "ok") => zipSync({ "fabric.mod.json": strToU8(`{"id":"z","version":"1.0","environment":"${env}"}`), "a/B.class": strToU8(cls) }, { mtime: "2026-01-02" });
+await put(alice, zv, zoomJar("*"), "z.jar");
+r = await alice.post(`/manage/${zoom}/publish`, {}); ok(r.s === 400 && /where it has to be installed/.test(r.t), "a mod has to say where it goes");
+await put(alice, zv, zoomJar("client", "java/lang/ProcessBuilder"), "z.jar");
+ok(/value="client" required checked/.test((await alice.get(`/manage/${zoom}`)).t), "read from its file");
+ok((await alice.post(`/manage/${zoom}`, { ...zpage, side: "moon" })).s === 400, "made-up sides are refused");
+ok((await alice.post(`/manage/${zoom}/talk`, { body: "hello" })).s === 400, "a draft has nobody to talk to");
+ok((await alice.post(`/manage/${zoom}/publish`, {})).loc?.endsWith("m=review"), "it goes to review");
+const zseen = async () => (await mod.get(`/moderation/${zoom}`)).t.match(/name="seen" value="([^"]*)"/)[1];
+await mod.post(`/moderation/${zoom}`, { seen: await zseen(), do: "reject", note: "Which key is it?" });
+r = await alice.get(`/manage/${zoom}`); ok(r.t.includes("Which key is it?") && !r.t.includes(mod.name), "the author sees what a moderator wrote, not who");
+ok((await alice.post(`/manage/${zoom}/talk`, { body: "C.\r\n<script>alert(1)</script>" })).s === 303, "and answers");
+r = await mod.get("/moderation"); ok(/Waiting for an answer/.test(r.t) && r.t.includes(`Zoom ${tag}`), "moderators see it's waiting");
+ok(!(await mod.get(`/moderation/${zoom}`)).t.includes("<script>alert(1)"), "messages are only text");
+ok((await mallory.post(`/manage/${zoom}/talk`, { body: "me too" })).s >= 403 && (await mallory.post(`/moderation/${zoom}/talk`, { body: "me too" })).s === 404, "nobody else can write");
+await alice.post(`/manage/${zoom}/publish`, {}); await mod.post(`/moderation/${zoom}`, { seen: await zseen(), do: "approve" });
+ok((await find(`q=zoom ${tag}&side=client`)).length === 1 && (await find(`q=zoom ${tag}&side=server`)).length === 0, "search by who installs it");
+r = await alice.post("/new", { type: "modpack", title: `Pack ${tag}`, summary: "A few mods that go together.", ai: "none" });
+const pk = r.loc.match(/manage\/(\w+)/)[1], pv = JSON.parse((await alice.post(`/manage/${pk}/versions/new`, { number: "1.0", channel: "release", loaders: ["fabric"], game_versions: ["1.21.4"], changelog: "" }, { Accept: "application/json" })).t).url;
+const mr = { name: "P", versionId: "1", dependencies: { minecraft: "1.21.4", "fabric-loader": "0.16" }, files: [{ path: "mods/zoom.jar", hashes: { sha512: createHash("sha512").update(zoomJar("client", "java/lang/ProcessBuilder")).digest("hex") }, downloads: ["https://github.com/a/b/z.jar"] }, { path: "shaderpacks/Nice_Shader_v2.zip", env: { client: "optional" }, downloads: ["https://github.com/a/b/x.zip"] }] };
+await put(alice, pv, zipSync({ "modrinth.index.json": strToU8(JSON.stringify(mr)) }), "p.mrpack");
+r = await alice.get(`/modpack/pack-${tag}/contents`); ok(r.t.includes(`href="/mod/zoom-${tag}"`) && r.t.includes("Nice Shader") && r.t.includes("Optional"), "a modpack lists what's in it, with links to what's here", r.s);
+
+// --- the extras stay away until they're set up
+if (!(await anonC.get("/login")).t.includes("Continue with")) {
+  ok((await anonC.get("/login/github")).s === 404, "no login with GitHub without its secrets");
+  ok((await anonC.get("/forgot")).s === 404 && !/Your email address/.test((await alice.get("/settings/security")).t), "no email without a key");
+}
+ok((await anonC.get("/login/github/back?code=x&state=y")).s >= 400, "nobody can come back who didn't leave");
 
 // --- two-step login
 const b32 = (s) => { let b = "", o = []; for (const c of s) b += "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0"); for (let i = 0; i + 8 <= b.length; i += 8) o.push(parseInt(b.slice(i, i + 8), 2)); return Buffer.from(o); };

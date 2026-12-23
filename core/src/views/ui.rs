@@ -16,8 +16,8 @@ pub fn media(key: &str) -> String { format!("/{key}") }
 #[inline(never)]
 pub fn project_icon(p: &Project, size: Pic, eager: bool) -> Markup {
     let (px, id) = (size.px(), size.id());
-    match &p.icon_key {
-        Some(k) => html! { img class={ "pic pic-" (id) } src=(media(k)) alt="" width=(px) height=(px) loading=[(!eager).then_some("lazy")] decoding="async"; },
+    match p.icon() {
+        Some(k) => html! { img class={ "pic pic-" (id) } src=(media(&k)) alt="" width=(px) height=(px) loading=[(!eager).then_some("lazy")] decoding="async"; },
         None => html! { span class={ "pic pic-" (id) " pic-blank tone-" (tone(&p.title)) } aria-hidden="true" { (icon(p.kind.id(), (px as f32 / 20.).round() as u32 * 10)) } },
     }
 }
@@ -25,7 +25,7 @@ pub fn project_icon(p: &Project, size: Pic, eager: bool) -> Markup {
 #[inline(never)]
 pub fn art(p: &Project, eager: bool) -> Markup {
     html! { span class={ "art tone-" (tone(&p.title)) } aria-hidden="true" {
-        @if let Some(k) = &p.icon_key { img src=(media(k)) alt="" width="256" height="256" loading=[(!eager).then_some("lazy")] decoding="async"; } @else { (icon(p.kind.id(), 200)) }
+        @if let Some(k) = p.icon() { img src=(media(&k)) alt="" width="256" height="256" loading=[(!eager).then_some("lazy")] decoding="async"; } @else { (icon(p.kind.id(), 200)) }
     } }
 }
 #[inline(never)]
@@ -38,6 +38,9 @@ pub fn avatar(name: &str, key: Option<&str>, size: Pic) -> Markup {
 }
 
 pub fn ai_tag(p: &Project) -> Markup { html! { @if p.ai_stated == 1 && p.ai != "none" { span class={ "tag tag-ai-" (p.ai) } { (ai(&p.ai)) } } } }
+/// Players look for this before anything else on a mod, so it stands next to the AI label.
+pub fn side_tag(p: &Project) -> Markup { html! { @if let Some(s) = side(&p.side) { span.tag.tag-side { (icon(side_icon(&p.side), 10)) (s) } } } }
+pub fn side_icon(s: &str) -> &'static str { match s { "client" => "user", "server" => "management", _ => "link" } }
 #[inline(never)]
 pub fn status_tag(s: &str) -> Markup {
     html! { span class={ "tag tag-" (s) } { (match s { "draft" => "Draft", "review" => "In review", "published" => "Public", _ => "Needs changes" }) } }
@@ -82,7 +85,7 @@ pub fn project_row(p: &Project, r: Row) -> Markup {
             p.by { @if r.show_kind || !by { (icon(p.kind.id(), 20)) @if by { span.sr { (p.kind.one()) " " } } @else { (p.kind.one()) } } @if by { "by " a href={ "/user/" (p.owner) } { (p.owner) } } }
             p.sum { (p.summary) }
             div.tags {
-                (ai_tag(p))
+                (ai_tag(p)) (side_tag(p))
                 @for c in r.tags.map(|t| &t.category[..]).unwrap_or(&[]) { span.tag { (category_tag(p.kind, c)) } }
             }
             (works(r.tags, r.known, 2))
@@ -127,6 +130,17 @@ pub fn chest(list: &[Project], total: i64) -> Markup {
 #[inline(never)]
 pub fn empty(title: &str, body: Markup) -> Markup { html! { div.empty { (no_slots()) div { h2 { (title) } (body) } } } }
 pub fn no_slots() -> Markup { html! { div.slots.slots-none aria-hidden="true" { @for _ in 0..3 { span.slot {} } } } }
+/// What the author and the moderators wrote to each other. An author sees "Moderator", not who it was.
+#[inline(never)]
+pub fn talk(list: &[Message], to: &str, staff: bool) -> Markup {
+    html! {
+        @if !list.is_empty() { ol.talk { @for m in list { @let own = (m.staff == 1) == staff; li class=[own.then_some("own")] {
+            p.talk-by { b { @if m.staff == 1 && !staff { "Moderator" } @else { (m.name.as_deref().unwrap_or("Someone who left")) } } @if m.staff == 1 && staff { " (moderator)" } " " time datetime=(iso(m.created_at)) { (ago(m.created_at)) } }
+            p.talk-text { (m.body) }
+        } } } }
+        form.stack method="post" action=(to) { (field(if staff { "Write to the author" } else { "Write to the moderators" }, "say", "", html! { textarea id="say" name="body" rows="3" required maxlength="2000" {} })) button.btn type="submit" { "Send" } }
+    }
+}
 /// A small card: the picture, the name and when it changed.
 #[inline(never)]
 pub fn mini(p: &Project) -> Markup { html! { li.mini { (project_icon(p, Pic::M, false)) div { a.cover href=(p.url()) data-project { (p.title) } p { (ago(p.updated_at)) } } } } }
@@ -157,7 +171,7 @@ pub struct Look { pub user: Option<User>, pub theme: String, pub base: String, p
 pub struct Stats { pub script: String, pub id: String, pub origin: String }
 #[derive(Default)]
 pub struct Meta<'a> {
-    pub title: &'a str, pub about: &'a str, pub path: &'a str, pub image: Option<String>, pub hidden: bool, pub notice: &'a str, pub error: &'a str, pub current: &'a str, pub home: bool, pub turnstile: bool,
+    pub title: &'a str, pub about: &'a str, pub path: &'a str, pub image: Option<String>, pub hidden: bool, pub notice: &'a str, pub error: &'a str, pub current: &'a str, pub home: bool, pub turnstile: bool, pub secret: bool,
     pub feed: Option<String>, pub data: Option<String>,
     /// Another site this page may ask something, for the security policy.
     pub asks: &'a str,
@@ -192,7 +206,7 @@ pub fn layout(l: &Look, m: Meta, body: Markup) -> String {
                 link rel="stylesheet" href=(l.css);
                 script type="module" src=(l.js) {}
                 @if m.turnstile { script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer {} }
-                @if let Some(s) = l.stats.as_ref().filter(|_| !m.turnstile) { script defer src=(s.script) data-website-id=(s.id) data-exclude-search="true" data-exclude-hash="true" data-before-send="countable" {} }
+                @if let Some(s) = l.stats.as_ref().filter(|_| !m.turnstile && !m.secret) { script defer src=(s.script) data-website-id=(s.id) data-exclude-search="true" data-exclude-hash="true" data-before-send="countable" {} }
                 @if let Some(d) = &m.data { script type="application/ld+json" { (PreEscaped(d.replace('<', "\\u003c"))) } }
             }
             body class=[m.home.then_some("is-home")] data-user=[user.map(|u| &u.username)] {

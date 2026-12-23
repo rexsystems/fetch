@@ -2,6 +2,7 @@
 pub mod account;
 pub mod docs;
 pub mod icons;
+pub mod mail;
 pub mod manage;
 pub mod orgs;
 pub mod pages;
@@ -21,7 +22,7 @@ pub fn warm_up() {
     let Some(p) = list.first() else { return };
     draw(pages::home(pages::Home { lead: Some(p), download: None, fresh: &list, popular: &list, chest: &list, trending: &list, tags: &tags, known: &known, counts: &[], signed_in: false, base: "" }));
     draw(pages::discover(&Search { kind: Some(Kind::Plugin), ..Default::default() }, &Hits { list: list.clone(), total: 2, page: 1, pages: 2 }, &tags, &known, true));
-    draw(project::page(project::Page { p, versions: &[], shots: &[], tags: &tags["a"], known: &known, user: None, following: false, tab: project::Tab::About, version: None, lists: &[], more: &list, alike: &list, members: &[], needs: &[], notes: &[] }));
-    draw(account::auth(account::Auth::Login, "", "", "a"));
+    draw(project::page(project::Page { p, versions: &[], shots: &[], tags: &tags["a"], known: &known, user: None, following: false, tab: project::Tab::About, version: None, lists: &[], more: &list, alike: &list, members: &[], needs: &[], notes: &[], parts: &[] }));
+    draw(account::auth(account::Auth::Login, "", "", "a", &[], false));
     draw(pages::error_page(404, "a"));
 }

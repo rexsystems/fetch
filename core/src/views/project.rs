@@ -3,14 +3,17 @@ use super::icons::{i, icon};
 use super::ui::*;
 use crate::catalog::*;
 use crate::model::*;
+use crate::scan::Part;
 use crate::util::*;
 use maud::{Markup, PreEscaped, html};
 use serde_json::json;
 
-#[derive(Clone, Copy, PartialEq)] pub enum Tab { About, Versions, Changes, Gallery, One }
+#[derive(Clone, Copy, PartialEq)] pub enum Tab { About, Versions, Changes, Gallery, One, Contents }
 pub struct Page<'a> {
     pub p: &'a Project, pub versions: &'a [Version], pub shots: &'a [Shot], pub tags: &'a Tags, pub known: &'a [String], pub user: Option<&'a User>, pub following: bool, pub tab: Tab, pub version: Option<&'a Version>,
     pub lists: &'a [Collection], pub more: &'a [Project], pub alike: &'a [Project], pub members: &'a [Member], pub needs: &'a [Need], pub notes: &'a [(String, String)],
+    /// What the newest version of a modpack is made of, on its own tab.
+    pub parts: &'a [Part],
 }
 
 #[inline(never)]
@@ -31,6 +34,24 @@ fn version_list(d: &Page) -> Markup {
             @if v.file_id.is_some() { a.btn.square href=(v.dl()) download data-dl aria-label={ "Download " (v.number) } data-tip="Download" { (i("down")) } }
         } } }
         p.muted data-vnone hidden { "No version fits that. Take off a filter." }
+    }
+}
+
+/// The version whose contents a modpack shows: the newest stable one with a file.
+pub fn holder(versions: &[Version]) -> Option<&Version> { let v = || versions.iter().filter(|v| v.file_id.is_some() && !v.blocked()); v().find(|v| v.public() && v.channel == "release").or(v().find(|v| v.public())).or(v().next()) }
+
+#[inline(never)]
+fn contents(d: &Page) -> Markup {
+    html! {
+        @if let Some(v) = holder(d.versions) { p.parts-from { "What's in version " a href={ (d.p.url()) "/version/" (v.id) } { (v.number) } ", read from its file. Your launcher downloads it all for you." } }
+        @if d.parts.len() > 12 { div.searchbar.narrow-search { label.sr for="part" { "Find something in this pack" } (i("search")) input id="part" type="search" placeholder="Find something in this pack" autocomplete="off" data-find; } }
+        @for (kind, title) in [("mod", "Mods"), ("resourcepack", "Resource packs"), ("shader", "Shaders"), ("datapack", "Datapacks")] {
+            @let list: Vec<&Part> = d.parts.iter().filter(|x| x.kind == kind).collect();
+            @if !list.is_empty() { section { h2 { (title) " " span.muted { (list.len()) } } ul.parts.picks { @for x in list { li {
+                (i(kind)) div { @if x.url.starts_with('/') { a.cover href=(x.url) data-project { (x.name) } } @else if !x.url.is_empty() { a.cover href=(x.url) rel="nofollow noopener" { (x.name) } } @else { strong { (x.name) } }
+                    p { (x.file) } @if x.optional || x.bundled { div.tags { @if x.optional { span.tag { "Optional" } } @if x.bundled { span.tag { "Inside the pack" } } } } }
+            } } } } }
+        }
     }
 }
 
@@ -58,7 +79,7 @@ pub fn page(d: Page) -> Markup {
                     h1 { (p.title) }
                     p.by { "by " a href={ "/user/" (p.owner) } { (p.owner) } @for m in d.members.iter().filter(|m| m.accepted == 1) { ", " a href={ "/user/" (m.username) } { (m.username) } } }
                     p.lead-sum { (p.summary) }
-                    div.tags { @if !p.public() { (status_tag(&p.status)) } (ai_tag(p)) @for c in &d.tags.category { a.tag href={ (p.kind.path()) "?c=" (c) } { (category_tag(p.kind, c)) } } }
+                    div.tags { @if !p.public() { (status_tag(&p.status)) } (ai_tag(p)) (side_tag(p)) @for c in &d.tags.category { a.tag href={ (p.kind.path()) "?c=" (c) } { (category_tag(p.kind, c)) } } }
                 }
                 div.project-actions {
                     @if let Some(v) = latest { button.btn.ball-btn.big type="button" data-dialog="get" { (icon("down", 30)) span { "Download" small { (v.number) } } } } @else { span { "Nothing to download yet" } }
@@ -76,7 +97,7 @@ pub fn page(d: Page) -> Markup {
             }
         }
         nav.wrap.tabs aria-label="Project" { div.hotbar {
-            (slot(url.clone(), d.tab == Tab::About, "book", "About", 0)) (slot(format!("{url}/versions"), matches!(d.tab, Tab::Versions | Tab::One), "file", "Versions", d.versions.len()))
+            (slot(url.clone(), d.tab == Tab::About, "book", "About", 0)) @if let Some(v) = holder(d.versions).filter(|v| v.holds > 0) { (slot(format!("{url}/contents"), d.tab == Tab::Contents, "mod", "Contents", v.holds as usize)) } (slot(format!("{url}/versions"), matches!(d.tab, Tab::Versions | Tab::One), "file", "Versions", d.versions.len()))
             (slot(format!("{url}/changes"), d.tab == Tab::Changes, "clock", "Changes", 0)) @if !d.shots.is_empty() { (slot(format!("{url}/gallery"), d.tab == Tab::Gallery, "image", "Gallery", d.shots.len())) }
         } }
         div.wrap.project-body {
@@ -84,6 +105,7 @@ pub fn page(d: Page) -> Markup {
                 Tab::About => { @if body.is_empty() { p.muted { "There's no description yet." } } @else { article.prose { (PreEscaped(body)) } } }
                 Tab::Versions => { @if d.versions.is_empty() { p.muted { "There are no versions yet." } } @else { (version_list(&d)) } }
                 Tab::Changes => { @if d.versions.is_empty() { p.muted { "There are no versions yet." } } @else { ol.changes { @for v in d.versions.iter().take(30) { li { (channel_mark(v)) div { h2 { a href={ (url) "/version/" (v.id) } { (v.number) } } p.muted { (ago(v.when())) } @if note(v).is_empty() { p.muted { "The author didn't write what changed." } } @else { div.prose { (PreEscaped(note(v))) } } } } } } } }
+                Tab::Contents => { (contents(&d)) }
                 Tab::Gallery => { div.gallery data-gallery { @for (n, g) in d.shots.iter().enumerate() { figure { a href=(media(&g.r2_key)) data-shot=(n) { img src=(media(&g.r2_key)) alt=(if g.title.is_empty() { format!("Screenshot {} of {}", n + 1, p.title) } else { g.title.clone() }) width="640" height="360" loading="lazy" decoding="async"; } @if !g.title.is_empty() { figcaption { (g.title) } } } } } }
                 Tab::One => { @if let Some(v) = d.version { article {
                     h2 { (v.number) } p.muted { (channel(&v.channel)) ", " (ago(v.when())) ", " (plural(v.downloads, "download")) }
@@ -94,6 +116,7 @@ pub fn page(d: Page) -> Markup {
             } }
             aside.facts {
                 section { h2 { "Works with" }
+                    @if let Some(s) = SIDES.iter().find(|s| s.0 == p.side) { p.side-note { (i(side_icon(s.0))) span { strong { (s.1) } (s.2) } } }
                     @if !d.tags.loader.is_empty() { p.tags { @for l in &d.tags.loader { a.tag.tag-line href={ (p.kind.path()) "?l=" (l) } { (loader(l)) } } } }
                     p.tags { @if d.tags.game.is_empty() { span.muted { "No public version yet" } } @for g in compact(&d.tags.game, d.known) { span.tag.tag-line { (g) } } }
                 }
