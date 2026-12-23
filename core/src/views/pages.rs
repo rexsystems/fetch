@@ -23,7 +23,7 @@ pub fn home(h: Home) -> Markup {
                         (i("search")) (search_box("q", "homes, crates, death graves"))
                         button type="submit" { "Search" }
                     }
-                    @if cats.len() > 1 { ul.quick aria-label="Popular categories" { @for c in cats.iter().take(5) { li { a href={ (c.kind.path()) "?c=" (c.value) } { (icon(&c.value, 20)) (c.kind.category(&c.value).unwrap_or(&c.value)) } } } } }
+                    @if cats.len() > 1 { ul.quick aria-label="Popular categories" { @for c in cats.iter().take(4) { li { a href={ (c.kind.path()) "?c=" (c.value) } { (icon(&c.value, 20)) (c.kind.category(&c.value).unwrap_or(&c.value)) } } } } }
                 }
                 (chest(h.chest, kinds.iter().map(|k| k.1).sum()))
             }
