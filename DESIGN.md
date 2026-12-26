@@ -41,7 +41,7 @@ A project without an icon gets one drawn from its title (`core/src/made.rs`): tw
 - The front page changes shape at every section: the chest, one big card with six small ones beside it, a dark band of categories, cards, and a yellow band about AI.
 - Projects are cards everywhere, also on your own pages and for moderators, because people recognise a plugin by its icon. A card doesn't repeat what the page already says: on someone's profile it leaves out their name. The Minecraft version comes before the loaders, so a narrow card cuts off the less important half. The whole card is the link. A list view is there for comparing downloads and versions down a column, and the choice is remembered.
 - What a moderator and an author write to each other are frames too. Your own are light and sit on the right, theirs are darker and sit on the left.
-- Only a link in the middle of a sentence is underlined. In a card, a menu, a heading row or the footer, its place and weight already say it can be pressed, and the line comes when you point at it.
+- Only a link in the middle of a sentence is underlined. In a card, a menu, a tab, a heading row or the footer, its place and weight already say it can be pressed, so it never gets a line, not even when you point at it: its color or background changes instead.
 - Radius: 14px for things you type in or press hardest, 8px for small controls, 4px for labels. Anything in a pixel frame has none.
 - One shadow, only for what floats over the page: menus, suggestions, messages and dialogs.
 
