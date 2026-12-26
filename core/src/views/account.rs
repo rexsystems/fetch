@@ -246,24 +246,14 @@ fn import(code: &str, modrinth: Option<&[Offer]>) -> Markup {
 // ---------------------------------------------------------------- moderation
 
 #[inline(never)]
-pub fn moderation(queue: &[Project], asked: &[Project], reports: &[ReportRow]) -> Markup {
-    let why = |r: &str| match r { "malware" => "Harmful", "stolen" => "Someone else's work", "ai" => "AI not labelled", _ => "Other" };
-    html! { div.wrap.band { h1 { "Moderation" }
-        section { h2 { "Waiting for review" } @if queue.is_empty() { p.muted { "Nothing is waiting." } } @else { ul.rows.cards { @for p in queue { li.row { (art(p, false)) (project_icon(p, Pic::M, false)) div.row-main { h3 { a.cover href={ "/moderation/" (p.id) } { (p.title) } } p.by { (p.kind.one()) " by " (p.owner) } p.sum { (p.summary) } div.tags { (ai_tag(p)) @if p.public() { span.tag { "New version of a public project" } } } } div.row-end { p.muted { "Changed " (ago(p.updated_at)) } } } } } } }
-        @if !asked.is_empty() { section { h2 { "Waiting for an answer" } ul.minis { @for p in asked { li.mini { (project_icon(p, Pic::M, false)) div { a.cover href={ "/moderation/" (p.id) "#talk" } { (p.title) } p { "From " (p.owner) } } } } } } }
-        section { h2 { "Reports" } @if reports.is_empty() { p.muted { "No open reports." } } @else { ul.plain { @for r in reports { li { div { a.strong href={ "/moderation/" (r.project_id) } { (r.title) } p { (why(&r.reason)) ", from " (r.reporter) " " (ago(r.created_at)) } p { (r.body) } } form method="post" action={ "/moderation/reports/" (r.id) } data-gone="li" { button.btn type="submit" { "Mark as handled" } } } } } } }
-    } }
-}
-
-#[inline(never)]
 pub fn review(p: &Project, versions: &[Version], messages: &[Message], body: &str, owner: &User, admin: bool) -> Markup {
     let waiting: Vec<&Version> = versions.iter().filter(|v| v.status == "review").collect();
     let seen = waiting.iter().map(|v| v.sha512.as_deref().unwrap_or("")).collect::<Vec<_>>().join(",");
     let show: Vec<&Version> = if waiting.is_empty() { versions.iter().take(20).collect() } else { waiting.clone() };
-    html! { div.wrap.narrow {
-        p { a.back href="/moderation" { (icon("left", 10)) "Moderation" } }
+    html! { div.review {
+        p { a.back href="/admin/review" { (icon("left", 10)) "Review queue" } }
         header.project-head { (project_icon(p, Pic::L, true)) div { h1 { (p.title) } p { (p.summary) } div.tags { (status_tag(&p.status)) span.tag { (p.kind.one()) } span.tag { (if p.ai_stated == 1 { ai(&p.ai) } else { "AI use not stated" }) } (side_tag(p)) span.tag { (license(&p.license)) } } } }
-        p { "By " a href={ "/user/" (p.owner) } { (p.owner) } ", " (match p.created_via.as_str() { "mcp" => "drafted by AI", "import" => "imported", "api" => "made through the API", _ => "made on the site" }) ". " (p.ai_note) }
+        p { "By " a href={ "/admin/members/" (p.owner) } { (p.owner) } ", " (match p.created_via.as_str() { "mcp" => "drafted by AI", "import" => "imported", "api" => "made through the API", _ => "made on the site" }) ". " (p.ai_note) }
         section { h2 { (if waiting.is_empty() { "Files" } else { "Files waiting" }) } @for v in show { div.panel { h3 { (v.number) " " (status_tag(&v.status)) } @if v.file_id.is_some() { p { a href=(v.dl()) download data-dl { (v.file_name.as_deref().unwrap_or("")) } " (" (size(v.file_size.unwrap_or(0))) ")" } } (findings(v)) } } }
         section { h2 { "Page" } div.prose.panel { (PreEscaped(body)) } }
         section id="talk" { h2 { "Conversation" } (talk(messages, &format!("/moderation/{}/talk", p.id), true)) }

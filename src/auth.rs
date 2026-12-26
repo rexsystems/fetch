@@ -65,7 +65,15 @@ pub async fn log_in(c: &Core, name: &str, password: &str) -> Res<LogIn> {
 }
 /// However they proved who they are, a suspended account stays out and two-step login still asks for its code.
 pub async fn let_in(c: &Core, id: String, banned: i64, totp_on: i64) -> Res<LogIn> {
-    if banned == 1 { return stop(403, "This account is suspended.") }
+    if banned == 1 {
+        #[derive(Deserialize)] struct Why { banned_note: String, banned_until: Option<i64> }
+        let w = q!(c, "SELECT banned_note, banned_until FROM users WHERE id = ?", &id).one::<Why>().await?;
+        let mut msg = "This account is suspended".to_string();
+        if let Some(u) = w.as_ref().and_then(|w| w.banned_until) { msg += &format!(" until {}", fetch_core::util::short_date(u.div_euclid(fetch_core::util::DAY))) }
+        msg += ".";
+        if let Some(n) = w.map(|w| w.banned_note).filter(|n| !n.is_empty()) { msg += &format!(" The reason: {n}") }
+        return stop(403, msg)
+    }
     if totp_on == 0 { return Ok(LogIn::In(id)) }
     let ticket = random_id(40);
     q!(c, "INSERT INTO login_tickets (ticket_hash, user_id, expires_at) VALUES (?,?,?)", sha256(&ticket), id, minutes(10)).run().await?;

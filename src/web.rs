@@ -2,7 +2,7 @@
 use crate::auth::*;
 use crate::core::*;
 use crate::projects::*;
-use crate::{api, auto, logins, mail, oauth, orgs, q, remote};
+use crate::{admin, api, auto, logins, mail, oauth, orgs, q, remote};
 use fetch_core::catalog::*;
 use fetch_core::model::*;
 use fetch_core::util::*;
@@ -42,7 +42,7 @@ impl Cx {
         let origin = script.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
         Some(fetch_core::views::ui::Stats { script, id, origin })
     }
-    fn look(&self) -> Look { let t = self.cookie("theme"); Look { user: self.user.clone(), theme: if t == "dark" || t == "light" { t } else { "auto".into() }, base: self.core.base.clone(), sitekey: if self.core.local() { String::new() } else { self.core.env.var("TURNSTILE_SITEKEY").map(|v| v.to_string()).unwrap_or_default() }, css: CSS, js: JS, stats: if self.core.local() { None } else { self.stats() } } }
+    fn look(&self) -> Look { let t = self.cookie("theme"); Look { user: self.user.clone(), theme: if t == "dark" || t == "light" { t } else { "auto".into() }, base: self.core.base.clone(), sitekey: if self.core.local() { String::new() } else { self.core.env.var("TURNSTILE_SITEKEY").map(|v| v.to_string()).unwrap_or_default() }, css: CSS, js: JS, stats: if self.core.local() { None } else { self.stats() }, banner: crate::admin::site().banner, banner_tone: crate::admin::site().tone } }
     fn me(&self) -> Res<&User> { match &self.user { Some(u) => Ok(u), None => stop(401, "Log in first.") } }
     /// Someone who isn't logged in gets the same page as everyone else.
     fn everyone(&self) -> bool { self.method == Method::Get && self.cookie(self.session_cookie()).is_empty() && self.header("Authorization").is_empty() }
@@ -119,7 +119,7 @@ pub async fn serve(mut req: Request, env: Env, ctx: Context) -> Result<Response>
 async fn cached(cx: &mut Cx, req: &mut Request) -> Res<Response> {
     let first = cx.seg().first().map(|s| s.to_string()).unwrap_or_default();
     let is_api = cx.path.starts_with("/api/v1");
-    let skip = matches!(first.as_str(), "login" | "signup" | "recover" | "forgot" | "mail" | "list" | "dl" | "media" | "made" | "upload" | "mcp" | "oauth" | "authorize" | "manage" | "settings" | "new" | "org" | "moderation" | "notifications" | ".well-known") || cx.query.has("m") || (is_api && !matches!(cx.seg().get(2), Some(&"search" | &"project" | &"tags" | &"stats" | &"openapi.json")));
+    let skip = matches!(first.as_str(), "login" | "signup" | "recover" | "forgot" | "mail" | "list" | "dl" | "media" | "made" | "upload" | "mcp" | "oauth" | "authorize" | "manage" | "settings" | "new" | "org" | "moderation" | "admin" | "notifications" | ".well-known") || cx.query.has("m") || (is_api && !matches!(cx.seg().get(2), Some(&"search" | &"project" | &"tags" | &"stats" | &"openapi.json")));
     if skip || !cx.everyone() { return apart(route(cx, Some(req))).await }
     if is_api && !cx.core.limit("RL_API", &cx.ip).await? { return stop(429, "Too many requests. Wait a minute, then go slower. A key raises the limit.") }
     let (theme, view) = (cx.cookie("theme"), cx.cookie("view"));
@@ -211,6 +211,7 @@ async fn route(cx: &mut Cx, req: Option<&mut Request>) -> Res<Response> {
     if !get && cx.header("Origin") != c.base { return stop(403, "That request didn't come from this site. Reload the page and try again.") }
     let token = cx.cookie(cx.session_cookie());
     if !token.is_empty() { cx.user = from_session(&c, &token).await? }
+    admin::refresh(&c).await?;
     if get { return apart(people(cx, &seg)).await }
     if !matches!(seg.first(), Some(&"login" | &"signup" | &"recover" | &"forgot" | &"mail")) { c.limit_write(&cx.me()?.id).await? }
     if cx.method == Method::Put { return apart(put(cx, req, &seg)).await }
@@ -291,7 +292,7 @@ async fn people(cx: &mut Cx, seg: &[&str]) -> Res<Response> {
     let q = cx.query.clone();
     let private = matches!(seg.first(), Some(&"new" | &"import" | &"lists" | &"notifications" | &"manage" | &"settings" | &"following" | &"org"));
     if private && u.is_none() { return go(format!("/login?next={}", enc(&cx.path)), 302) }
-    if seg.first() == Some(&"moderation") && !u.is_some_and(User::is_mod) { return stop(404, "There's nothing here.") }
+    if matches!(seg.first(), Some(&"moderation" | &"admin")) && !u.is_some_and(User::is_mod) { return stop(404, "There's nothing here.") }
 
     match seg {
         [] => apart(home(cx)).await,
@@ -389,19 +390,20 @@ async fn people(cx: &mut Cx, seg: &[&str]) -> Res<Response> {
         ["manage", id, "versions", "new"] => apart(async { let p = own_project(&c, id, cx.me()?).await?; page(cx, 200, Meta { title: "New version", ..Default::default() }, manage::version_form(&p, None, &games(&c).await?)) }).await,
         ["manage", id, "versions", vid] => apart(async { let (p, v) = in_project(cx, id, vid).await?; page(cx, 200, Meta { title: &format!("{} {}", p.title, v.number), ..Default::default() }, manage::version_form(&p, Some(&v), &games(&c).await?)) }).await,
 
-        ["moderation"] => apart(async {
-            let r = c.batch(vec![
-                q!(c, format!("SELECT {CARD}, (SELECT count(*) FROM versions v WHERE v.project_id = p.id AND v.status = 'review') AS waiting FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.status = 'review' OR (p.status = 'published' AND EXISTS (SELECT 1 FROM versions v WHERE v.project_id = p.id AND v.status = 'review')) ORDER BY p.updated_at LIMIT 100")),
-                q!(c, format!("SELECT {CARD} FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.asked = 1 ORDER BY p.updated_at LIMIT 60")),
-                q!(c, "SELECT r.id, r.reason, r.body, r.created_at, p.title, p.id AS project_id, u.username AS reporter FROM reports r JOIN projects p ON p.id = r.project_id JOIN users u ON u.id = r.user_id WHERE r.resolved = 0 ORDER BY r.created_at LIMIT 100"),
-            ]).await?;
-            page(cx, 200, Meta { title: "Moderation", ..Default::default() }, account::moderation(&r[0].results::<Project>()?, &r[1].results::<Project>()?, &r[2].results::<ReportRow>()?))
+        ["moderation"] => go("/admin/review", 302),
+        ["admin", rest @ ..] => apart(async {
+            match admin::view(&c, cx.me()?, &q, rest).await? {
+                admin::Shown::Page(title, body) => page(cx, 200, Meta { title: &title, hidden: true, ..Default::default() }, body),
+                admin::Shown::Go(to) => go(to, 302),
+            }
         }).await,
         ["moderation", id] => apart(async {
             let p = with_html(&c, get_project(&c, id, u).await?).await?;
             let v = versions(&c, &p, u).await?;
             let Some(owner) = user_row(&c, "u.id = ?", &p.owner_id)?.one::<User>().await? else { return stop(404, "The author is gone.") };
-            page(cx, 200, Meta { title: &format!("Review {}", p.title), ..Default::default() }, account::review(&p, &v, &in_order(messages_query(&c, &p.id)?.all().await?), p.body_html.as_deref().unwrap_or(""), &owner, cx.me()?.role == "admin"))
+            let me = cx.me()?;
+            let body = account::review(&p, &v, &in_order(messages_query(&c, &p.id)?.all().await?), p.body_html.as_deref().unwrap_or(""), &owner, me.role == "admin");
+            page(cx, 200, Meta { title: &format!("Review {}", p.title), hidden: true, ..Default::default() }, admin::framed(&c, me, "review", body).await?)
         }).await,
         ["dl", vid, _] => apart(async {
             let v = get_version(&c, vid).await?;
@@ -558,7 +560,7 @@ async fn try_auth(cx: &mut Cx, m: Auth, f: &Params) -> Res<Response> {
             LogIn::In(id) => { cx.set_session(&start_session(&c, &id, &ua).await?, SESSION_DAYS); return go(next, 303) }
             LogIn::NeedsCode(t) => return page(cx, 200, Meta { title: "Enter your code", hidden: true, ..Default::default() }, account::second_step(&t, &next)),
         },
-        Auth::Signup => sign_up(&c, &name, f.get("password")).await?,
+        Auth::Signup => { if !admin::site().signups { return stop(403, "New accounts are paused for now. Try again later.") } sign_up(&c, &name, f.get("password")).await? }
         Auth::Recover => recover(&c, &name, f.get("code"), f.get("password")).await?,
     };
     cx.set_session(&start_session(&c, &id, &ua).await?, SESSION_DAYS);
@@ -589,6 +591,7 @@ async fn post(cx: &mut Cx, seg: &[&str], f: &Params) -> Res<Response> {
         }
         ["signup", "finish"] => {
             if !c.limit("RL_AUTH", &cx.ip).await? { return stop(429, "Too many tries. Wait a minute, then try again.") }
+            if !admin::site().signups { return stop(403, "New accounts are paused for now. Try again later.") }
             let next = input::next(cx.query.get("next")).to_string();
             let name = f.get("username").trim();
             return match logins::finish(&c, f.get("ticket"), name).await {
@@ -814,23 +817,28 @@ async fn post(cx: &mut Cx, seg: &[&str], f: &Params) -> Res<Response> {
             done("/?m=deleted".into())
         }).await,
 
+        ["admin", rest @ ..] if u.is_mod() => { let to = admin::act(&c, u, f, rest).await?; done(to) }
         ["moderation", rest @ ..] if u.is_mod() => match rest {
-            ["reports", id] => { q!(c, "UPDATE reports SET resolved = 1 WHERE id = ?", id).run().await?; done("/moderation?m=done".into()) }
+            ["reports", id] => { let to = admin::act(&c, u, f, &["reports", id]).await?; done(to) }
             ["users", id] if u.role == "admin" => {
-                let set = match f.get("do") { "trust" => "trusted = 1", "untrust" => "trusted = 0", "ban" => "banned = 1, trusted = 0", "unban" => "banned = 0", _ => return stop(400, "Pick what to do.") };
-                q!(c, format!("UPDATE users SET {set} WHERE id = ? AND role = 'user'"), id).run().await?;
-                if f.get("do") == "ban" { c.batch(vec![q!(c, "DELETE FROM sessions WHERE user_id = ?", id), q!(c, "UPDATE projects SET status = 'rejected', review_note = 'The account is suspended.' WHERE owner_id = ? AND status IN ('published','review')", id)]).await?; }
-                done("/moderation?m=done".into())
+                let name = q!(c, "SELECT username FROM users WHERE id = ? AND role = 'user'", *id).value::<String>("username").await?.unwrap_or_default();
+                if name.is_empty() { return stop(404, "There's nobody here with that name.") }
+                let (set, action) = match f.get("do") { "trust" => ("trusted = 1", "user.trust"), "untrust" => ("trusted = 0", "user.untrust"), "ban" => ("banned = 1, trusted = 0, banned_at = ?2, banned_note = 'Suspended from a project review.'", "user.suspend"), "unban" => ("banned = 0, banned_note = '', banned_at = NULL, banned_until = NULL", "user.unsuspend"), _ => return stop(400, "Pick what to do.") };
+                let mut list = vec![q!(c, format!("UPDATE users SET {set} WHERE id = ?1 AND role = 'user'"), *id, now()), admin::audit(&c, u, action, "user", id, &name, id, "")?];
+                if f.get("do") == "ban" { list.push(q!(c, "DELETE FROM sessions WHERE user_id = ?", *id)); list.push(q!(c, "UPDATE projects SET status = 'rejected', review_note = 'The account is suspended.' WHERE owner_id = ? AND status IN ('published','review')", *id)); }
+                c.batch(list).await?;
+                done("/admin/review?m=done".into())
             }
             [id, "talk"] => { let p = get_project(&c, id, Some(u)).await?; talk(&c, u, &p, true, &f.text("body")).await?; done(format!("/moderation/{}?m=sent#talk", p.id)) }
             [id] => {
                 let p = get_project(&c, id, Some(u)).await?;
-                if f.get("do") == "takedown" { take_down(&c, u, &p, f.get("note")).await?; return done("/moderation?m=done".into()) }
+                if f.get("do") == "takedown" { take_down(&c, u, &p, f.get("note")).await?; admin::audit(&c, u, "takedown", "project", &p.id, &p.title, &p.owner_id, f.get("note"))?.run().await?; return done("/admin/review?m=done".into()) }
                 let waiting: Vec<String> = versions(&c, &p, Some(u)).await?.into_iter().filter(|v| v.status == "review").map(|v| v.sha512.unwrap_or_default()).collect();
                 if waiting.join(",") != f.get("seen") { return stop(409, "The files changed since you opened this page. Reload it and look again.") }
                 if p.status != "review" && waiting.is_empty() { return stop(409, "This isn't waiting for review anymore.") }
                 review(&c, u, &p, f.get("do") == "approve", f.get("note")).await?;
-                done("/moderation?m=done".into())
+                admin::audit(&c, u, if f.get("do") == "approve" { "approve" } else { "reject" }, "project", &p.id, &p.title, &p.owner_id, f.get("note"))?.run().await?;
+                done("/admin/review?m=done".into())
             }
             _ => stop(404, "There's nothing here."),
         },

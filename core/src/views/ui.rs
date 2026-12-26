@@ -165,7 +165,9 @@ pub fn search_box(id: &str, placeholder: &str) -> Markup {
 
 /// Who is looking, and from where.
 #[derive(Clone, Default)]
-pub struct Look { pub user: Option<User>, pub theme: String, pub base: String, pub sitekey: String, pub css: &'static str, pub js: &'static str, pub stats: Option<Stats> }
+pub struct Look { pub user: Option<User>, pub theme: String, pub base: String, pub sitekey: String, pub css: &'static str, pub js: &'static str, pub stats: Option<Stats>,
+    /// A line from the admins on every page, and "info" or "warn".
+    pub banner: String, pub banner_tone: String }
 /// Umami, which counts visits without cookies.
 #[derive(Clone)]
 pub struct Stats { pub script: String, pub id: String, pub origin: String }
@@ -227,7 +229,7 @@ pub fn layout(l: &Look, m: Meta, body: Markup) -> String {
                                     p { (u.username) }
                                     a href="/new" { (i("plus")) "New project" } a href="/manage" { (i("chart")) "Your projects" } a href="/lists" { (i("save")) "Your lists" } a href="/following" { (i("heart")) "Following" }
                                     a href="/check" { (i("shield")) "Check your server" } a href={ "/user/" (u.username) } { (i("user")) "Your profile" } a href="/settings" { (i("gear")) "Settings" }
-                                    @if u.is_mod() { a href="/moderation" { (i("shield")) "Moderation" } }
+                                    @if u.is_mod() { a href="/admin" { (i("admin")) "Admin" } }
                                     form method="post" action="/logout" data-hard { button type="submit" { (i("right")) "Log out" } }
                                 }
                             }
@@ -241,6 +243,7 @@ pub fn layout(l: &Look, m: Meta, body: Markup) -> String {
                     @if user.is_some() { a href="/new" { (i("plus")) "New project" } } @else { a href="/login" data-hard { (i("user")) "Log in" } a href="/signup" data-hard { (i("plus")) "Sign up" } }
                     button type="button" data-theme-toggle { (i("moon")) "Light or dark" }
                 } }))
+                @if !l.banner.is_empty() { div class={ "site-notice tone-" (l.banner_tone) } role="status" { div.wrap { (i(if l.banner_tone == "warn" { "bell" } else { "flag" })) p { (l.banner) } } } }
                 main id="main" tabindex="-1" {
                     @if !m.error.is_empty() { div.wrap.flash { (notice("bad", html! { (m.error) })) } } @else if !m.notice.is_empty() { div.wrap.flash data-flash { (notice("good", html! { (m.notice) })) } }
                     (body)

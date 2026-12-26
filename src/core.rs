@@ -16,6 +16,7 @@ impl From<serde_json::Error> for Oops { fn from(e: serde_json::Error) -> Self { 
 pub fn stop<T>(status: u16, msg: impl Into<String>) -> Res<T> { Err(Oops::Said(Fail { status, msg: msg.into() })) }
 
 /// One value for a query.
+#[derive(Clone)]
 pub struct Arg(JsValue);
 impl From<&str> for Arg { fn from(s: &str) -> Self { Arg(JsValue::from_str(s)) } }
 impl From<&&str> for Arg { fn from(s: &&str) -> Self { Arg(JsValue::from_str(s)) } }

@@ -22,6 +22,9 @@ function page(root) {
   gallery(root);
   tryApi(root);
   bulk(root);
+  // On a phone the admin sidebar is a row you scroll, so the page you're on is brought into it.
+  const here = $(".admin-side [aria-current]", root);
+  if (here && matchMedia("(max-width: 62rem)").matches) here.scrollIntoView({ inline: "center", block: "nearest" });
   if ($("[data-check]", root)) import("./check.js").then((m) => { if ($("[data-check]")) m.checker($("#main")); }).catch(() => toast("Part of this page didn't load. Reload it.", true));
   seen();
   const flash = $("[data-flash]", root);

@@ -68,7 +68,7 @@ ok(chk.d.ready === true, "draft is ready", chk.d);
 const mTok = (await mallory.post("/settings/tokens", { name: "m", scope: ["read", "drafts"], days: "0" })).t.match(/fetch_[A-Za-z0-9]{40}/)[0];
 for (const [t, a] of [["update_project", { project: pid, title: "Hacked" }], ["create_version", { project: pid, number: "2", game_versions: ["1.21.4"] }], ["update_version", { version_id: vid, number: "6" }], ["build_pack", { version_id: vid, file_name: "a.zip", files: [{ path: "a", text: "" }] }], ["create_upload_link", { kind: "file", id: vid }], ["get_project", { project: pid }]])
   ok((await tool(t, a, mTok)).err, `another account can't ${t}`);
-for (const [m, p] of [["GET", `/manage/${pid}`], ["POST", `/manage/${pid}/publish`], ["POST", `/manage/${pid}/delete`], ["POST", `/manage/${pid}/versions/${vid}/delete`], ["PUT", `/manage/${pid}/icon`], ["GET", `/dl/${vid}/x.zip`], ["GET", "/moderation"], ["POST", `/moderation/${pid}`]])
+for (const [m, p] of [["GET", `/manage/${pid}`], ["POST", `/manage/${pid}/publish`], ["POST", `/manage/${pid}/delete`], ["POST", `/manage/${pid}/versions/${vid}/delete`], ["PUT", `/manage/${pid}/icon`], ["GET", `/dl/${vid}/x.zip`], ["GET", "/moderation"], ["GET", "/admin"], ["GET", "/admin/members"], ["POST", `/moderation/${pid}`], ["POST", "/admin/site"]])
   { const r = await mallory.req(m, p, m === "GET" ? undefined : new URLSearchParams({ confirm: slug, do: "approve" })); ok(r.s === 404 || r.s === 403, `another account gets nothing from ${m} ${p.replace(pid, ":id").replace(vid, ":vid")}`, r.s); }
 ok((await alice.post(`/manage/${pid}/publish`, {}, { Origin: "https://evil.example" })).s === 403, "cross-site requests are refused");
 ok((await fetch(`${B}/manage/${pid}/publish`, { method: "POST", headers: { Authorization: `Bearer ${token}`, Origin: B } })).status !== 303, "a token can't publish on the site");
@@ -280,7 +280,7 @@ const zseen = async () => (await mod.get(`/moderation/${zoom}`)).t.match(/name="
 await mod.post(`/moderation/${zoom}`, { seen: await zseen(), do: "reject", note: "Which key is it?" });
 r = await alice.get(`/manage/${zoom}`); ok(r.t.includes("Which key is it?") && !r.t.includes(mod.name), "the author sees what a moderator wrote, not who");
 ok((await alice.post(`/manage/${zoom}/talk`, { body: "C.\r\n<script>alert(1)</script>" })).s === 303, "and answers");
-r = await mod.get("/moderation"); ok(/Waiting for an answer/.test(r.t) && r.t.includes(`Zoom ${tag}`), "moderators see it's waiting");
+r = await mod.get("/admin/review"); ok(/Waiting for an answer/.test(r.t) && r.t.includes(`Zoom ${tag}`), "moderators see it's waiting");
 ok(!(await mod.get(`/moderation/${zoom}`)).t.includes("<script>alert(1)"), "messages are only text");
 ok((await mallory.post(`/manage/${zoom}/talk`, { body: "me too" })).s >= 403 && (await mallory.post(`/moderation/${zoom}/talk`, { body: "me too" })).s === 404, "nobody else can write");
 await alice.post(`/manage/${zoom}/publish`, {}); await mod.post(`/moderation/${zoom}`, { seen: await zseen(), do: "approve" });
@@ -314,13 +314,50 @@ ok((await again.post("/login/code", { ticket: r.t.match(/name="ticket" value="([
 r = await mallory.get("/settings/security"); const other = r.t.match(/sessions\/end"[^>]*><input type="hidden" name="id" value="([^"]+)"/)?.[1];
 await mallory.post("/settings/sessions/end", { id: other }); ok((await phone.get("/manage")).s === 302, "log out another device from Settings");
 
+// --- the admin panel
+{
+  const boss = await signup(`boss_${tag}`);
+  sql(`UPDATE users SET role='admin' WHERE username='${boss.name}'`);
+  const idOf = (n) => JSON.parse(sql(`SELECT id FROM users WHERE username='${n}'`))[0].results[0].id;
+  const spam = await signup(`spam_${tag}`), mid = idOf(spam.name);
+  for (const p of ["/admin", "/admin/review", "/admin/reports", "/admin/reports?state=handled", "/admin/members", "/admin/members?role=staff&sort=name", "/admin/members?state=suspended", `/admin/members/${spam.name}`, "/admin/projects", "/admin/projects?state=published&role=plugin&sort=downloads&q=a", "/admin/files", "/admin/imports?status=failed", "/admin/log", "/admin/log?what=user", "/admin/site"])
+    ok((await boss.get(p)).s === 200, `admin page ${p}`);
+  ok((await mod.get("/admin")).s === 200 && (await mod.get("/admin/site")).s === 404, "moderators see the panel but not the site settings");
+  ok((await mod.get("/moderation")).loc === "/admin/review", "the old moderation address leads to the queue");
+  ok((await mod.post(`/admin/members/${mid}`, { do: "logout" })).s === 403, "a moderator can't change accounts");
+  ok((await mod.post(`/admin/members/${mid}/notes`, { body: "Watch the jar they upload next" })).s === 303 && (await boss.get(`/admin/members/${spam.name}`)).t.includes("Watch the jar they upload next"), "staff notes");
+  ok(!(await spam.get(`/user/${spam.name}`)).t.includes("Watch the jar"), "notes stay with staff");
+  ok((await boss.post(`/admin/members/${idOf(boss.name)}`, { do: "logout" })).s === 403, "an admin can't act on their own account");
+  ok((await boss.post(`/admin/members/${mid}`, { do: "suspend", for: "7", why: "" })).s === 400, "a suspension needs a reason");
+  ok((await boss.post(`/admin/members/${mid}`, { do: "suspend", for: "7", why: "Spam in every report" })).s === 303, "suspend for a week");
+  ok((await spam.get("/manage")).s === 302, "and they're signed out");
+  r = await new Client().post("/login", { username: spam.name, password: "correct horse battery" });
+  ok(r.s === 403 && /until/.test(r.t) && r.t.includes("Spam in every report"), "they're told why and until when", r.s);
+  ok((await boss.get("/admin/members?state=suspended")).t.includes(spam.name), "the suspended list has them");
+  sql(`UPDATE users SET banned_until = 1 WHERE id='${mid}'`);
+  ok((await boss.post(`/admin/members/${mid}`, { do: "unsuspend" })).s === 303 && JSON.parse(sql(`SELECT banned FROM users WHERE id='${mid}'`))[0].results[0].banned === 0, "lift a suspension");
+  ok((await boss.post(`/admin/members/${mid}`, { do: "role", role: "moderator" })).s === 303 && (await boss.get("/admin/members?role=staff")).t.includes(spam.name), "make someone a moderator");
+  await boss.post(`/admin/members/${mid}`, { do: "role", role: "user" });
+  r = await spam.post("/login", { username: spam.name, password: "correct horse battery" });
+  ok(r.s === 303, "they can log in again", r.s + r.t.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").slice(0, 400));
+  ok((await boss.post(`/admin/members/${mid}`, { do: "delete", confirm: "nope" })).s === 400, "deleting needs their name typed");
+  const log = (await boss.get("/admin/log?what=user")).t;
+  ok(["suspended", "lifted the suspension of", "changed the role of", "wrote a note on"].every((w) => log.includes(w)), "the audit log keeps every change");
+  ok((await boss.post("/admin/site", { signups: "closed", banner: "Back in an hour", tone: "warn" })).s === 303, "pause sign-ups and set a notice");
+  r = await new Client().post("/signup", { username: `late_${tag}`, password: "correct horse battery" });
+  ok(r.s === 403 && /paused/.test(r.t), "nobody new can sign up", r.s);
+  ok((await new Client().get("/rules?n")).t.includes("Back in an hour"), "the notice shows on every page");
+  await boss.post("/admin/site", { signups: "open", banner: "", tone: "info" });
+  ok(!(await new Client().get("/rules?n2")).t.includes("Back in an hour"), "and goes away");
+}
+
 // --- other pages, follow, report, recovery, deletion
 for (const p of ["/", "/plugins", "/resource-packs?ai=generated", "/datapacks", "/search?q=homes", "/connect", "/rules", "/privacy", "/api", "/login", "/signup", "/recover", `/user/${alice.name}`, "/sitemap.xml", "/robots.txt", "/llms.txt", `/resourcepack/${slug}/versions`, `/resourcepack/${slug}/version/${vid}`]) ok((await anonC.get(p)).s === 200, `page ${p.replace(slug, ":slug").replace(vid, ":vid")}`);
 for (const p of ["/manage", "/new", "/import", "/lists", "/notifications", "/following", "/settings", "/settings/security", "/settings/keys", "/settings/ai", "/settings/import", "/settings/orgs", `/manage/${plug}`, vurl, `/manage/${plug}/versions/new`]) ok((await alice.get(p)).s === 200, `signed in ${p.replace(plug, ":id")}`);
 ok((await anonC.get("/nope")).s === 404 && (await anonC.get("/manage")).s === 302, "missing pages and login redirect");
 await mallory.post(`/resourcepack/${slug}/follow`, { on: "1" });
 ok((await (await fetch(`${B}/api/v1/project/${slug}?again`)).json()).follows === 1, "follow");
-ok((await mallory.post(`/resourcepack/${slug}/report`, { reason: "ai", body: "Not labelled right" })).s === 303 && (await mod.get("/moderation")).t.includes("Not labelled right"), "report reaches moderators");
+ok((await mallory.post(`/resourcepack/${slug}/report`, { reason: "ai", body: "Not labelled right" })).s === 303 && (await mod.get("/admin/reports")).t.includes("Not labelled right"), "report reaches moderators");
 ok((await anonC.get("/login?next=//evil.com")).s === 200 && (await alice.get("/login?next=//evil.com")).loc === "/manage", "login doesn't redirect to other sites");
 const back = new Client();
 ok((await back.post("/recover", { username: mallory.name, code: mallory.code, password: "a brand new password" })).s === 200, "recovery code works");

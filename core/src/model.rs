@@ -120,12 +120,45 @@ impl Org { pub fn boss(&self) -> bool { self.role == "owner" } }
 #[derive(Debug, Clone, Deserialize)] pub struct Job { pub id: String, pub user_id: String, pub repo: String, pub kind: Kind, pub ai: Option<String>, pub categories: String, pub publish: i64, pub status: String, pub note: String, pub tries: i64, pub project_id: Option<String> }
 #[derive(Debug, Clone, Deserialize)] pub struct Key { pub id: String, pub name: String, pub hint: String, pub scopes: String, pub created_at: i64, pub last_used_at: Option<i64>, pub expires_at: Option<i64> }
 #[derive(Debug, Clone, Deserialize)] pub struct App { pub id: String, pub name: String, pub created_at: i64 }
-#[derive(Debug, Clone, Deserialize)] pub struct Session { pub id: String, pub agent: String, pub created_at: i64, pub here: i64 }
+#[derive(Debug, Clone, Deserialize)] pub struct Session { pub id: String, pub agent: String, pub created_at: i64, #[serde(default)] pub here: i64 }
 #[derive(Debug, Clone, Deserialize)] pub struct ReportRow { pub id: String, pub reason: String, pub body: String, pub created_at: i64, pub title: String, pub project_id: String, pub reporter: String }
 #[derive(Debug, Clone, Deserialize)] pub struct Day { pub day: i64, pub downloads: i64 }
 #[derive(Debug, Clone, Deserialize)] pub struct Counted { pub kind: Kind, pub value: String, pub n: i64 }
 #[derive(Debug, Clone, Deserialize)] pub struct Need { pub title: String, pub slug: String, pub kind: Kind }
 pub struct Offer { pub id: String, pub title: String, pub kind: Kind, pub here: bool }
+
+// ---------------------------------------------------------------- the admin panel
+/// Someone in the list of members.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Person {
+    pub id: String, pub username: String, pub avatar_key: Option<String>, pub role: String, pub trusted: i64, pub banned: i64, pub created_at: i64, pub totp_on: i64, pub org: i64,
+    #[serde(default)] pub has_email: i64, #[serde(default)] pub projects: i64, #[serde(default)] pub downloads: i64, #[serde(default)] pub seen: Option<i64>, #[serde(default)] pub banned_until: Option<i64>,
+}
+/// Everything about one account that staff may see.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Profile {
+    pub id: String, pub username: String, pub bio: String, pub avatar_key: Option<String>, pub role: String, pub trusted: i64, pub banned: i64, pub banned_note: String, pub banned_at: Option<i64>, pub banned_until: Option<i64>,
+    pub created_at: i64, pub totp_on: i64, pub org: i64, pub email: String, pub modrinth_user: Option<String>,
+}
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Numbers { pub projects: i64, pub public: i64, pub versions: i64, pub downloads: i64, pub follows: i64, pub following: i64, pub reported: i64, pub reports: i64, pub lists: i64, pub last_login: Option<i64> }
+#[derive(Debug, Clone, Deserialize)] pub struct InOrg { pub username: String, pub role: String }
+#[derive(Debug, Clone, Deserialize)]
+pub struct Report { pub id: String, pub reason: String, pub body: String, pub created_at: i64, pub title: String, pub project_id: String, pub reporter: Option<String>, pub owner: String, pub resolved: i64, pub handled_by: String, pub handled_at: Option<i64> }
+#[derive(Debug, Clone, Deserialize)]
+pub struct Audit { pub actor: String, pub action: String, pub target_kind: String, pub target_id: String, pub target: String, pub note: String, pub created_at: i64 }
+#[derive(Debug, Clone, Deserialize)] pub struct StaffNote { pub id: String, pub author: String, pub body: String, pub created_at: i64 }
+#[derive(Debug, Clone, Deserialize)] pub struct Release { pub number: String, pub status: String, pub created_at: i64, pub title: String, pub project_id: String }
+#[derive(Debug, Clone, Deserialize)] pub struct ImportRow { pub repo: String, pub status: String, pub note: String, pub tries: i64, pub updated_at: i64, pub owner: String }
+#[derive(Debug, Clone, Deserialize)] pub struct Flagged { pub name: String, pub size: i64, pub scan: String, pub scan_report: String, pub created_at: i64, pub number: String, pub title: String, pub project_id: String, pub owner: String }
+/// The whole site in numbers.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Overview {
+    pub users: i64, pub users_week: i64, pub orgs: i64, pub staff: i64, pub banned: i64, pub two_step: i64, pub with_email: i64,
+    pub projects: i64, pub public: i64, pub drafts: i64, pub rejected: i64, pub versions: i64, pub files: i64, pub bytes: i64, pub downloads: i64, pub downloads_week: i64, pub follows: i64, pub lists: i64,
+}
+/// The counts next to the sidebar's links: what waits on staff.
+#[derive(Debug, Clone, Default, Deserialize)] pub struct Waiting { pub queue: i64, pub asked: i64, pub reports: i64, pub flagged: i64, pub failed: i64 }
 
 /// What someone is looking for. The same words work on the site, in the API and through the MCP server.
 #[derive(Debug, Clone, Default)]
