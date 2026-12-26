@@ -70,10 +70,13 @@ pub async fn handle(cx: &Cx, req: &mut Request) -> Res<Response> {
         (_, []) if get => ok(json!({ "name": "Fetch", "docs": format!("{}/api", c.base), "openapi": format!("{}/api/v1/openapi.json", c.base) })),
         (_, ["openapi.json"]) if get => ok(docs::openapi(&c.base)),
         (_, ["search"]) if get => apart(async {
-            let mut s = read_search(q, q.get("type"), ["category", "loader", "version"]);
+            let mut s = read_search(q, q.get("type"), ["category", "loader", "version", "not_category"]);
             s.limit = q.get("limit").parse().unwrap_or(20);
-            let r = search(c, &s).await?;
-            ok(json!({ "total": r.total, "page": r.page, "pages": r.pages, "projects": many(c, &r.list).await? }))
+            let facets = matches!(q.get("facets"), "1" | "true");
+            let r = search(c, &s, facets).await?;
+            let mut out = json!({ "total": r.total, "page": r.page, "pages": r.pages, "projects": many(c, &r.list).await? });
+            if facets { out["facets"] = json!({ "category": r.facets.category, "loader": r.facets.loader, "version": r.facets.game, "license": r.facets.license }) }
+            ok(out)
         }).await,
         (_, ["projects"]) if get => apart(async {
             let ids = q.all("ids");
@@ -134,11 +137,27 @@ pub async fn handle(cx: &Cx, req: &mut Request) -> Res<Response> {
             let p = own_project(c, r, gate.need("read")?).await?;
             ok(json!(fill_days(days_query(c, "= ?", &p.id)?.all().await?).iter().map(|d| json!({ "day": &iso(d.day * DAY)[..10], "downloads": d.downloads })).collect::<Vec<_>>()))
         }).await,
-        (_, ["project", r, "versions"]) if get => apart(async {
+        (_, ["project", r, "versions" | "latest"]) if get => apart(async {
             let p = get_project(c, r, gate.who()).await?;
             let (l, g, ch) = (q.all("loader"), q.all("version"), q.get("channel"));
             let list = versions(c, &p, gate.who()).await?;
-            ok(json!(list.iter().filter(|v| (l.is_empty() || v.loaders().iter().any(|x| l.contains(x))) && (g.is_empty() || v.games().iter().any(|x| g.contains(x))) && (ch.is_empty() || v.channel == ch)).map(|v| version(c, v)).collect::<Vec<_>>()))
+            let mut fits = list.iter().filter(|v| (l.is_empty() || v.loaders().iter().any(|x| l.contains(x))) && (g.is_empty() || v.games().iter().any(|x| g.contains(x))) && (ch.is_empty() || v.channel == ch));
+            if seg[2] == "versions" { return ok(json!(fits.map(|v| version(c, v)).collect::<Vec<_>>())) }
+            match fits.find(|v| v.public()) { Some(v) => ok(version(c, v)), None => stop(404, "No public version fits that.") }
+        }).await,
+        (_, ["project", r, "gallery"]) if get => apart(async {
+            let p = get_project(c, r, gate.who()).await?;
+            let shots: Vec<Shot> = shots_query(c, &p.id)?.all().await?;
+            ok(json!(shots.iter().map(|s| json!({ "id": s.id, "title": s.title, "url": format!("{}/{}", c.base, s.r2_key) })).collect::<Vec<_>>()))
+        }).await,
+        (_, ["project", r, "members"]) if get => apart(async {
+            let p = get_project(c, r, gate.who()).await?;
+            let people: Vec<Member> = members_query(c, &p.id)?.all().await?;
+            let face = |name: &str, avatar: &Option<String>, role: &str| json!({ "username": name, "avatar": avatar.as_ref().map(|k| format!("{}/{k}", c.base)), "role": role, "url": format!("{}/user/{name}", c.base) });
+            let owner = user_row(c, "u.id = ?", &p.owner_id)?.one::<User>().await?;
+            let mut out: Vec<Value> = owner.iter().map(|o| face(&o.username, &o.avatar_key, if o.org == 1 { "organization" } else { "owner" })).collect();
+            out.extend(people.iter().filter(|m| m.accepted == 1).map(|m| face(&m.username, &m.avatar_key, "member")));
+            ok(json!(out))
         }).await,
         (Method::Post, ["project", r, "version"]) => apart(async { let p = own_project(c, r, gate.need("drafts")?).await?; json(201, &version(c, &create_version(c, &p, read(req).await?, Via::Api).await?)) }).await,
         (Method::Put | Method::Post, ["project", r, "release"]) => release(cx, req, &gate, r).await,

@@ -1,0 +1,22 @@
+{
+	servers {
+		# Whose word to take for the visitor's address. Leave it as it is when people reach this server directly.
+		# If the domain's DNS goes through Cloudflare (the orange cloud), set TRUSTED_PROXIES in .env to Cloudflare's ranges.
+		trusted_proxies static {$TRUSTED_PROXIES:private_ranges}
+		client_ip_headers CF-Connecting-IP X-Forwarded-For
+	}
+}
+
+{$DOMAIN} {
+	encode zstd gzip
+	request_body {
+		max_size 100MB
+	}
+	# Miniflare's own pages for developers. Nobody outside needs them.
+	@internal path /cdn-cgi/*
+	respond @internal 404
+	reverse_proxy fetch:8787 {
+		# Fetch counts downloads and limits requests by this address, so it must be the visitor's, never one they made up.
+		header_up CF-Connecting-IP {client_ip}
+	}
+}

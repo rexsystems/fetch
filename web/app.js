@@ -18,6 +18,7 @@ function page(root) {
   games(root);
   downloads(root);
   versionFilter(root);
+  versionFinder(root);
   gallery(root);
   tryApi(root);
   bulk(root);
@@ -78,7 +79,15 @@ addEventListener("change", (e) => {
 /** A choice that saves itself. */
 addEventListener("change", (e) => { if (e.target.dataset?.now !== undefined) e.target.form.requestSubmit(); });
 /** Filters apply as soon as one changes. */
-addEventListener("change", (e) => { const f = e.target.closest?.("[data-filters]"); if (f && e.target.name && e.target.name !== "q") f.requestSubmit(); });
+addEventListener("change", (e) => {
+  const f = e.target.closest?.("[data-filters]");
+  if (!f || !e.target.name || e.target.name === "q") return;
+  // A category is either wanted or hidden, never both.
+  if ((e.target.name === "c" || e.target.name === "nc") && e.target.checked) { const other = f.querySelector(`[name="${e.target.name === "c" ? "nc" : "c"}"][value="${CSS.escape(e.target.value)}"]`); if (other) other.checked = false; }
+  // Categories and loaders belong to one type, so a new type starts without them.
+  if (e.target.name === "type") for (const x of f.querySelectorAll('[name="c"], [name="nc"], [name="l"], [name="side"]')) x.checked = x.name === "side" && x.value === "";
+  f.requestSubmit();
+});
 
 // ---------------------------------------------------------------- sending files
 
@@ -238,6 +247,25 @@ function downloads(root) {
     f.addEventListener("submit", (e) => e.preventDefault());
     upd();
   }
+}
+
+/** Typing in "Find a version" narrows the Minecraft versions under it. What was typed stays when the results change. */
+let finding = { path: "", text: "" };
+function versionFinder(root) {
+  const input = $("[data-vfind]", root);
+  if (!input) return;
+  const box = input.closest("[data-versions]"), more = $(".vmore", box), none = $(".vnone", box);
+  const apply = () => {
+    const q = input.value.trim().toLowerCase().replace(/^v/, "");
+    finding = { path: location.pathname, text: input.value };
+    let shown = 0;
+    for (const r of $$(".vrow", box)) { const on = !q || r.dataset.v.startsWith(q); r.hidden = !on; if (on) shown++; }
+    if (more) { more.classList.toggle("finding", !!q); if (q) more.open = true; }
+    none.hidden = shown > 0;
+  };
+  if (finding.path === location.pathname && finding.text) { input.value = finding.text; apply(); }
+  input.addEventListener("input", apply);
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); const first = $$(".vrow", box).find((r) => !r.hidden); if (first) $("input", first).click(); } if (e.key === "Escape" && input.value) { e.preventDefault(); input.value = ""; apply(); } });
 }
 
 function versionFilter(root) {

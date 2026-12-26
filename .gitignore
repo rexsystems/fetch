@@ -5,3 +5,4 @@ dist/
 build/
 target/
 *.log
+server/options.json

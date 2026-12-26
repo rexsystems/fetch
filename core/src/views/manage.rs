@@ -117,9 +117,9 @@ pub fn manage(m: Manage) -> Markup {
                 section id="share" { h2 { "Share" } p { "A badge for your README, kept up to date:" }
                     @if p.public() { p.badges { @for b in ["downloads", "version", "game"] { img src={ "/badge/" (p.slug) "/" (b) ".svg" } alt={ (b) " badge" } height="28"; } } }
                     (copy(&format!("[![Downloads]({0}/badge/{1}/downloads.svg)]({0}{2})", m.base, p.slug, p.url())))
-                    p { "Release from GitHub Actions or any script with one request, using an " a href="/settings/keys" { "API key" } ":" }
-                    pre.code tabindex="0" { "curl -T build/" (p.slug) (p.kind.ext()) " \\\n  -H \"Authorization: Bearer $FETCH_KEY\" \\\n  \"" (m.base) "/api/v1/project/" (p.slug) "/release?number=1.2.0&publish=1\"" }
-                    p { a.go href="/api#release" { "How releases work" } }
+                    p { "Release every GitHub release here by itself. Save an " a href="/settings/keys" { "API key" } " as the secret FETCH_KEY, and add this step after your build:" }
+                    pre.code tabindex="0" { "- uses: rexsystems/fetch@main\n  with:\n    project: " (p.slug) "\n    file: " (if p.kind.is_jar() { "build/libs/*.jar".to_string() } else { format!("dist/*{}", p.kind.ext()) }) "\n    key: ${{ secrets.FETCH_KEY }}" @if !m.base.starts_with("https://fetch.rexsystems.me") { "\n    url: " (m.base) } }
+                    p { a.go href="/api#ci" { "The whole workflow, and other CI" } }
                 }
                 section.danger id="remove" { h2 { "Remove" }
                     @if !p.open() { form method="post" action={ (at) "/withdraw" } { p { "Make it a private draft again. People can't download it until you publish it again." } button.btn type="submit" { "Make private" } } }

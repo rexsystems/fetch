@@ -37,13 +37,13 @@ pub fn rules() -> Markup {
         h2 { "Keep it decent" } p { "No hate, sexual content, harassment or anything illegal, in files or on pages." }
         h2 id="checks" { "How files are checked" } p { "Every file is unpacked and read. These send it to a moderator before it goes public:" }
         ul { li { "Code that starts other programs on the machine" } li { "Code that loads classes from outside the file, or builds them while running" } li { "Fixed Discord webhooks, paste sites, tunnels and raw IP addresses" } li { "Native libraries, scripts or other archives inside" } li { "Anything that mentions the files where launchers and browsers keep logins" } }
-        p { "Many plugins bundle the SQLite library, which would trip two of those. If the file says which release it bundles, we compare it byte by byte with the official one, and only skip an exact match." }
         p { "Known malware is blocked, and so are packs with programs in them and modpacks that download from places launchers don't allow. A person also reads everyone's first project. This catches a lot, not everything. Only run things from people you trust, and keep backups." }
     })
 }
 
 #[inline(never)]
-pub fn privacy() -> Markup {
+/// `own_server` is true when Fetch runs on its own machine instead of Cloudflare's.
+pub fn privacy(own_server: bool) -> Markup {
     doc("protection", "What we keep about you", "Not much. We don't ask for your real name, and an email address is up to you.", html! {
         h2 { "Your account" } p { "Your username, a scrambled version of your password, what you publish, follow and put in lists, and any reports you send. For each device you're logged in on we keep its browser and system name, so you can recognise it in Settings." }
         h2 { "Email" } p { "If you add an address, we use it to send you a new password when you ask for one, and the news you ticked in Settings. Nobody else on Fetch sees it. Our emails go out through " a href="https://resend.com" { "Resend" } ", which gets your address and what the email says. They don't tell us if you opened them. Remove the address in Settings and we forget it." }
@@ -54,7 +54,7 @@ pub fn privacy() -> Markup {
         h2 { "Counting visits" } p { "We count visits to public pages with " a href="https://umami.is" { "Umami" } ", on our own server. It uses no cookies and doesn't follow you to other sites. It gets the page's address without what you searched for, the site you came from, your browser, system, screen size and language, and the country your IP address is in. Logging in, settings, notifications, your lists and the pages where you edit projects aren't counted." }
         h2 { "Checking your server" } p { "The files you pick on " a href="/check" { "the server check" } " are read by your browser and never sent. It works out a fingerprint of each one and asks us which project it belongs to. We don't keep the list. If you leave \"Look on Modrinth too\" ticked, Modrinth gets the fingerprints we didn't know, your IP address, and which server and Minecraft version you picked." }
         h2 { "GitHub and Discord" } p { "If you turn it on for a project, we look at its public releases on GitHub about once an hour, and send news of its versions to the Discord webhook you gave us. We keep that webhook's address until you press Stop, and don't show it to anyone, you included." }
-        h2 { "Where it runs" } p { "Fetch runs on Cloudflare, which handles every request and keeps short-lived technical logs. The login and sign-up pages use Cloudflare Turnstile to keep bots out, which looks at your browser and IP address. Images in project descriptions can load from other sites, and those sites then see your IP address." }
+        h2 { "Where it runs" } p { (if own_server { "Fetch runs on our own server, which keeps short-lived technical logs." } else { "Fetch runs on Cloudflare, which handles every request and keeps short-lived technical logs." }) " The login and sign-up pages use Cloudflare Turnstile to keep bots out, which looks at your browser and IP address. Images in project descriptions can load from other sites, and those sites then see your IP address." }
         h2 { "Deleting things" } p { "You can delete a project from its edit page and your account from Settings. Files go with it." }
     })
 }
@@ -63,10 +63,13 @@ pub fn privacy() -> Markup {
 pub struct Endpoint { pub group: &'static str, pub method: &'static str, pub path: &'static str, pub scope: &'static str, pub what: &'static str, pub note: &'static str }
 const fn e(group: &'static str, method: &'static str, path: &'static str, scope: &'static str, what: &'static str, note: &'static str) -> Endpoint { Endpoint { group, method, path, scope, what, note } }
 pub const ENDPOINTS: &[Endpoint] = &[
-    e("Find", "GET", "/search", "", "Search projects", "q, type, category, loader, version, license, ai (none, not-generated, generated), side (client, server, both; for mods), sort (relevance, trending, downloads, follows, newest, updated), page, limit up to 100. Repeat a parameter or use commas for several values."),
+    e("Find", "GET", "/search", "", "Search projects", "q, type, category, not_category, loader, version, license, ai (none, not-generated, generated), side (client, server, both; for mods), updated (week, month, quarter, year), stable=1 for projects with a release-channel version, source=1 for open source ones, sort (relevance, trending, downloads, follows, newest, updated, name), page, limit up to 100. Repeat a parameter or use commas for several values. Every category must match, any loader or version may. Add facets=1 to also get how many projects each category, loader, version and license would give."),
     e("Find", "GET", "/projects", "", "Several projects at once", "ids: up to 100 ids or slugs, with commas."),
     e("Find", "GET", "/project/{project}", "", "One project", "By slug or id."),
     e("Find", "GET", "/project/{project}/versions", "", "Its versions", "Newest first. Narrow it with loader, version and channel."),
+    e("Find", "GET", "/project/{project}/latest", "", "Its newest version that fits", "Takes the same loader, version and channel as the list. A 404 means nothing fits."),
+    e("Find", "GET", "/project/{project}/gallery", "", "Its gallery images", ""),
+    e("Find", "GET", "/project/{project}/members", "", "Who makes it", "The owner first, then the members."),
     e("Find", "GET", "/version/{version}", "", "One version", ""),
     e("Find", "GET", "/version/{version}/contents", "", "What a modpack is made of", "The mods, resource packs and shaders in this version, with their pages when we know them."),
     e("Find", "GET", "/user/{username}", "", "A person and their public projects", ""),
@@ -104,10 +107,17 @@ pub fn api(base: &str, signed_in: bool) -> Markup {
             section { h2 { "Keys" } p { @if signed_in { a href="/settings/keys" { "Make a key in Settings" } } @else { "Sign up and make a key in Settings" } ", and pick what it may do. Send it with every request:" } pre.code tabindex="0" { "Authorization: Bearer fetch_..." } }
             section { h2 { "Limits" } p { "120 requests a minute for each address without a key, 600 a minute for each key. Over that you get a 429, and " code { "Retry-After" } " says how long to wait. Please send a " code { "User-Agent" } " that says who you are." } }
         }
-        section id="release" { h2 { "Release from a script" }
-            p { "One request uploads the file, checks it and makes the version. This fits in a GitHub Action after your build:" }
-            pre.code tabindex="0" { "curl -T build/libs/my-plugin.jar \\\n  -H \"Authorization: Bearer $FETCH_KEY\" \\\n  \"" (base) "/api/v1/project/my-plugin/release?number=1.2.0&channel=release&publish=1\"" }
-            p { "Leave out " code { "number" } ", " code { "loaders" } " or " code { "versions" } " and we read them from the file. Add " code { "changelog" } " to say what changed. Without " code { "publish=1" } " it stays a draft, and a key without the publish permission can only make drafts." }
+        section id="ci" { h2 { "Release from CI" }
+            p { "Every tag or GitHub release can become a version here by itself. Make a key in Settings with " strong { "Write drafts" } " and " strong { "Publish" } ", and save it in your repository's secrets as " code { "FETCH_KEY" } ". Then add this workflow:" }
+            pre.code tabindex="0" { "# .github/workflows/fetch.yml\nname: Release to Fetch\non:\n  release:\n    types: [published]\njobs:\n  fetch:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-java@v4\n        with: { distribution: temurin, java-version: 21 }\n      - run: ./gradlew build\n      - uses: rexsystems/fetch@main\n        with:\n          project: my-plugin\n          file: build/libs/*.jar\n          key: ${{ secrets.FETCH_KEY }}" }
+            p { "The version number comes from the tag, the changelog from the release's text, and a pre-release becomes beta. The loaders and Minecraft versions are read from the file. Any of them can be set by hand:" }
+            (table(&["Input", "What it does"], &[("number, channel, changelog", "Set the version number, release, beta or alpha, and what changed"), ("loaders, game-versions", "With commas, like paper,folia and 1.21.4,1.21.5"), ("name", "The file name people download"), ("publish", "false leaves a draft to check first"), ("url", "Another Fetch site, if you run your own")]))
+            p { "After it runs, " code { "status" } ", " code { "check" } " and " code { "version-id" } " are there for the next step." }
+            h3 { "Any other CI" }
+            p { "One request uploads the file, checks it and makes the version:" }
+            pre.code tabindex="0" { "curl -fT build/libs/my-plugin.jar \\\n  -H \"Authorization: Bearer $FETCH_KEY\" \\\n  \"" (base) "/api/v1/project/my-plugin/release?number=1.2.0&channel=release&publish=1\"" }
+            p { "Leave out " code { "number" } ", " code { "loaders" } " or " code { "versions" } " and we read them from the file. Add " code { "changelog" } " to say what changed. Without " code { "publish=1" } " it stays a draft, and a key without the publish permission can only make drafts. In GitLab, for example, that's a job with " code { "rules: [{ if: $CI_COMMIT_TAG }]" } " and " code { "number=${CI_COMMIT_TAG#v}" } "." }
+            p { "No CI at all? Turn on GitHub releases in your project's settings, and new releases come over by themselves about once an hour." }
         }
         @for g in groups { h2 { (g) } div.endpoints { @for e in ENDPOINTS.iter().filter(|e| e.group == g) { details.endpoint { summary { span class={ "verb verb-" (e.method.to_lowercase()) } { (e.method) } code { (e.path) } span { (e.what) } }
             @if !e.note.is_empty() { p { (e.note) } } p { @if e.scope.is_empty() { "No key needed." } @else { "Needs a key with " strong { (SCOPES.iter().find(|s| s.0 == e.scope).map_or(e.scope, |s| s.1)) } "." } } @if e.method == "GET" && e.scope.is_empty() { (copy(&format!("curl {base}/api/v1{}", e.path))) } } } } }
@@ -124,7 +134,7 @@ pub fn openapi(base: &str) -> serde_json::Value {
         let params: Vec<Value> = e.path.split('{').skip(1).filter_map(|p| p.split('}').next()).map(|n| json!({ "name": n, "in": "path", "required": true, "schema": { "type": "string" } })).collect();
         let mut op = json!({ "summary": e.what, "tags": [e.group], "responses": { "200": { "description": "OK" }, "default": { "description": "What went wrong", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } } } });
         if !e.note.is_empty() { op["description"] = json!(e.note) }
-        if e.path == "/search" { op["parameters"] = ["q", "type", "category", "loader", "version", "license", "ai", "sort", "page", "limit"].iter().map(|n| json!({ "name": n, "in": "query", "schema": { "type": "string" } })).collect() } else if !params.is_empty() { op["parameters"] = json!(params) }
+        if e.path == "/search" { op["parameters"] = ["q", "type", "category", "not_category", "loader", "version", "license", "ai", "side", "updated", "stable", "source", "sort", "page", "limit", "facets"].iter().map(|n| json!({ "name": n, "in": "query", "schema": { "type": "string" } })).collect() } else if !params.is_empty() { op["parameters"] = json!(params) }
         if !e.scope.is_empty() { op["security"] = json!([{ "key": [] }]) }
         paths.entry(e.path).or_insert_with(|| json!({}))[e.method.to_lowercase()] = op;
     }

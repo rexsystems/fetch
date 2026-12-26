@@ -18,7 +18,7 @@ A home for free Minecraft plugins, mods, resource packs, datapacks, shaders and 
 - [A server check](https://fetch.rexsystems.me/check): pick your plugins or mods folder and see what has a newer version. The files are read in the browser and never sent
 - Changes to many projects at once
 - Members on a project, two-step login, and a list of the devices you're logged in on
-- A **public API**, with keys that can only do what you allow, and one request to release from CI
+- A **public API**, with keys that can only do what you allow, and a GitHub Action that releases each new version by itself
 - Atom feeds and README badges for every project
 - The server is Rust, compiled to WebAssembly. A page is rendered in well under a millisecond
 
@@ -48,6 +48,16 @@ curl -T build/libs/my-plugin.jar \
   "https://fetch.rexsystems.me/api/v1/project/my-plugin/release?number=1.2.0&publish=1"
 ```
 
+Or let every GitHub release do it:
+
+```yaml
+- uses: rexsystems/fetch@main
+  with:
+    project: my-plugin
+    file: build/libs/*.jar
+    key: ${{ secrets.FETCH_KEY }}
+```
+
 [The guide](https://fetch.rexsystems.me/api) lists every endpoint, and there's an [OpenAPI file](https://fetch.rexsystems.me/api/v1/openapi.json).
 
 ## How files are checked
@@ -66,7 +76,7 @@ npm test           # Rust tests
 npm run test:e2e   # the whole flow, against a running `npm run dev`
 ```
 
-It runs on Cloudflare Workers, with D1 for data and R2 for files. It fits the free plan: anything that needs more than 10 ms of CPU runs in a Durable Object (`src/heavy.rs`), and pages are cached for people who aren't logged in. To host your own copy, make those two, put their ids, your domain, `BASE_URL` and a [Turnstile](https://developers.cloudflare.com/turnstile/) sitekey in `wrangler.jsonc`, store the widget's secret with `npx wrangler secret put TURNSTILE_SECRET`, then run `npm run deploy`. Without that secret nobody can log in, which is on purpose. `UMAMI_SCRIPT` and `UMAMI_ID` count visits with your own [Umami](https://umami.is), so change or remove them. Your first admin is set by hand:
+It runs on Cloudflare Workers, with D1 for data and R2 for files, or on any server with Docker: see [SELF-HOSTING.md](SELF-HOSTING.md). It fits the free plan: anything that needs more than 10 ms of CPU runs in a Durable Object (`src/heavy.rs`), and pages are cached for people who aren't logged in. To host your own copy, make those two, put their ids, your domain, `BASE_URL` and a [Turnstile](https://developers.cloudflare.com/turnstile/) sitekey in `wrangler.jsonc`, store the widget's secret with `npx wrangler secret put TURNSTILE_SECRET`, then run `npm run deploy`. Without that secret nobody can log in, which is on purpose. `UMAMI_SCRIPT` and `UMAMI_ID` count visits with your own [Umami](https://umami.is), so change or remove them. Your first admin is set by hand:
 
 ```bash
 npx wrangler d1 execute DB --remote --command "UPDATE users SET role = 'admin' WHERE username = 'you'"
@@ -90,6 +100,8 @@ Three extras are off until their secrets are set on the Worker with `npx wrangle
 | `src/remote.rs` | The GitHub and Modrinth imports |
 | `web/` | The style and the script. The reasons behind the look are in [DESIGN.md](DESIGN.md) |
 | `migrations/` | Database |
+| `server/`, `deploy/` | Running it on your own server with Docker, and moving there from Cloudflare |
+| `action.yml`, `scripts/release.sh` | The GitHub Action that releases a version |
 
 ## License
 

@@ -153,7 +153,7 @@ fn a_full_page_is_escaped_and_quick() {
     let list: Vec<Project> = (0..24).map(project).collect();
     let known: Vec<String> = GAME_VERSIONS.iter().map(|s| s.to_string()).collect();
     let s = Search { kind: Some(Kind::Plugin), ..Default::default() };
-    let hits = Hits { list, total: 200, page: 2, pages: 9 };
+    let hits = Hits { list, total: 200, page: 2, pages: 9, facets: Default::default() };
     let look = views::ui::Look { base: "https://x".into(), ..Default::default() };
     let draw = || views::ui::layout(&look, views::ui::Meta { title: "Plugins", ..Default::default() }, views::pages::discover(&s, &hits, &TagMap::new(), &known, true));
     let html = draw();
@@ -214,4 +214,24 @@ fn checks_email_addresses_and_writes_emails_safely() {
     for bad in ["", "a", "a@b", "@b.co", "a@b..co", "a@b.co, c@d.ee", "a b@c.de", "a@b.co\nBcc: x@y.zz", "<a@b.co>", "a@@b.co", "a@-b.co"] { assert!(input::email(bad).is_err(), "{bad}") }
     let (html, text) = views::mail::letter(&views::mail::Letter { title: "<script>x</script>", lines: &["a & b"], button: Some(("Go", "https://x.y/?a=1&b=2")), items: &[("T<i>", "body", "https://x.y")], stop: Some("https://x.y/stop") }, "https://x.y");
     assert!(!html.contains("<script>") && !html.contains("<i>") && html.contains("a &amp; b") && text.contains("https://x.y/?a=1&b=2") && text.contains("https://x.y/stop"));
+}
+
+#[test]
+fn filters_show_counts_and_keep_every_choice_in_the_address() {
+    let known: Vec<String> = GAME_VERSIONS.iter().map(|s| s.to_string()).collect();
+    let s = Search { kind: Some(Kind::Plugin), categories: vec!["chat".into()], without: vec!["economy".into()], updated: "month".into(), stable: true, source: true, ..Default::default() };
+    let q = views::pages::query(&s, 2);
+    for part in ["c=chat", "nc=economy", "updated=month", "stable=1", "source=1", "page=2"] { assert!(q.contains(part), "{part} in {q}") }
+    let mut facets = fetch_core::model::Facets::default();
+    facets.category.insert("chat".into(), 7);
+    facets.game.insert(known[3].clone(), 4);
+    let hits = Hits { list: vec![project(1)], total: 1, page: 1, pages: 1, facets };
+    let html = views::pages::discover(&s, &hits, &TagMap::new(), &known, true).into_string();
+    assert!(html.contains("Not economy") && html.contains("Updated in the past month") && html.contains("Stable release") && html.contains("Open source"));
+    assert!(html.contains(r#"<span class="n">7</span>"#), "the count next to a category");
+    assert!(html.contains(&format!(r#"data-v="{}""#, known[3])), "a version with projects is listed first");
+    // On the page for every project, the type is a filter too and stays in the address.
+    let all = Search { kind: Some(Kind::Mod), typed: true, ..Default::default() };
+    assert!(views::pages::query(&all, 1).contains("type=mod"));
+    assert!(views::pages::discover(&all, &hits, &TagMap::new(), &known, true).into_string().contains(r#"action="/search""#));
 }

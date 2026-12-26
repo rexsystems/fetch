@@ -54,8 +54,11 @@ impl Cx {
 pub fn content_length(cx: &Cx) -> Res<u64> { match cx.header("Content-Length").parse() { Ok(n) => Ok(n), Err(_) => stop(411, "The upload has to say how big the file is. Send it as a plain file, not as a stream.") } }
 pub async fn body_bytes(cx: &Cx, req: &mut Request) -> Res<Vec<u8>> { if content_length(cx)? > MAX_IMAGE as u64 { return stop(413, "Images can be up to 4 MB.") } Ok(req.bytes().await?) }
 
-pub fn read_search(q: &Params, kind: &str, [c, l, v]: [&str; 3]) -> Search {
-    Search { q: cut(q.get("q"), 100).into(), kind: Kind::parse(kind), categories: q.all(c), loaders: q.all(l), games: q.all(v), license: q.get("license").into(), ai: q.get("ai").into(), side: q.get("side").into(), sort: q.get("sort").into(), page: q.get("page").parse::<i64>().unwrap_or(1).clamp(1, 10_000), limit: 0 }
+/// The names differ: short on the site, spelled out in the API. The rest are the same in both.
+pub fn read_search(q: &Params, kind: &str, [c, l, v, nc]: [&str; 4]) -> Search {
+    let yes = |k: &str| matches!(q.get(k), "1" | "true" | "on");
+    Search { q: cut(q.get("q"), 100).into(), kind: Kind::parse(kind), categories: q.all(c), loaders: q.all(l), games: q.all(v), license: q.get("license").into(), ai: q.get("ai").into(), side: q.get("side").into(), sort: q.get("sort").into(), page: q.get("page").parse::<i64>().unwrap_or(1).clamp(1, 10_000), limit: 0,
+        without: q.all(nc), updated: q.get("updated").into(), stable: yes("stable"), source: yes("source"), typed: false }
 }
 
 // ---------------------------------------------------------------- answers
@@ -294,8 +297,9 @@ async fn people(cx: &mut Cx, seg: &[&str]) -> Res<Response> {
         [] => apart(home(cx)).await,
         [k] if Kind::from_path(&cx.path).is_some() || *k == "search" => apart(async {
             let kind = Kind::from_path(&cx.path);
-            let s = read_search(&q, kind.map_or("", |k| k.id()), ["c", "l", "v"]);
-            let (hits, known) = (search(&c, &s).await?, games(&c).await?);
+            let mut s = read_search(&q, kind.map_or(q.get("type"), |k| k.id()), ["c", "l", "v", "nc"]);
+            s.typed = kind.is_none() && s.kind.is_some();
+            let (hits, known) = (search(&c, &s, true).await?, games(&c).await?);
             let t = tags(&c, &hits.list).await?;
             page(cx, 200, Meta { title: kind.map_or("Search", |k| k.many()), about: kind.map_or("", |k| k.about()), current: kind.map_or("", |k| k.id()), path: if cx.raw_query.is_empty() { &cx.path } else { "" }, hidden: !cx.raw_query.is_empty(), ..Default::default() }, pages::discover(&s, &hits, &t, &known, cx.cookie("view") != "list"))
         }).await,
@@ -323,7 +327,7 @@ async fn people(cx: &mut Cx, seg: &[&str]) -> Res<Response> {
         }).await,
         ["connect"] => page(cx, 200, Meta { title: "Connect your AI", path: "/connect", current: "connect", ..Default::default() }, docs::connect(&c.base, u)),
         ["rules"] => page(cx, 200, Meta { title: "Rules", path: "/rules", ..Default::default() }, docs::rules()),
-        ["privacy"] => page(cx, 200, Meta { title: "Privacy", path: "/privacy", ..Default::default() }, docs::privacy()),
+        ["privacy"] => page(cx, 200, Meta { title: "Privacy", path: "/privacy", ..Default::default() }, docs::privacy(cx.core.env.var("SELF_HOSTED").is_ok())),
         ["api"] => page(cx, 200, Meta { title: "API", path: "/api", about: "A free JSON API for Minecraft plugins, mods and packs. Search, check files for updates, and release from your own scripts.", ..Default::default() }, docs::api(&c.base, u.is_some())),
 
         [m @ ("login" | "signup" | "recover")] => apart(async {

@@ -88,9 +88,9 @@ async fn call(c: &Core, u: &User, name: &str, a: Value) -> Res<Value> {
     #[derive(Deserialize)] struct Ref { project: String }
     match name {
         "search_projects" => {
-            #[derive(Deserialize, Default)] #[serde(default)] struct A { query: String, r#type: Option<Kind>, categories: Vec<String>, loaders: Vec<String>, game_versions: Vec<String>, ai: String, side: String, sort: String, page: i64 }
+            #[derive(Deserialize, Default)] #[serde(default)] struct A { query: String, r#type: Option<Kind>, categories: Vec<String>, not_categories: Vec<String>, loaders: Vec<String>, game_versions: Vec<String>, ai: String, side: String, updated: String, stable: bool, open_source: bool, sort: String, page: i64 }
             let a: A = args(a)?;
-            let r = search(c, &Search { q: a.query, kind: a.r#type, categories: a.categories, loaders: a.loaders, games: a.game_versions, license: String::new(), ai: a.ai, side: a.side, sort: a.sort, page: a.page, limit: 15 }).await?;
+            let r = search(c, &Search { q: a.query, kind: a.r#type, categories: a.categories, loaders: a.loaders, games: a.game_versions, license: String::new(), ai: a.ai, side: a.side, sort: a.sort, page: a.page, limit: 15, without: a.not_categories, updated: a.updated, stable: a.stable, source: a.open_source, typed: false }, false).await?;
             Ok(json!({ "total": r.total, "page": r.page, "pages": r.pages, "projects": r.list.iter().map(|p| brief(c, p)).collect::<Vec<_>>() }))
         }
         "get_project" => {
@@ -197,7 +197,7 @@ fn tools() -> Vec<Value> {
         "annotations": { "title": title, "readOnlyHint": read, "destructiveHint": false, "openWorldHint": name == "attach_from_github" } });
     vec![
         tool("search_projects", "Search projects", true, "Search public plugins, mods, modpacks, resource packs, datapacks and shaders.", json!({ "query": s(""), "type": pick(&kinds, ""), "categories": many(""), "loaders": some(&loaders, "Matches any of these"), "game_versions": many("Matches any of these, like 1.21.4"),
-            "ai": pick(&["none", "not-generated", "generated"], "Leave out to include everything"), "side": pick(&["client", "server", "both"], "Mods only: who has to install it"), "sort": pick(&SORTS.iter().map(|s| s.0).collect::<Vec<_>>(), ""), "page": { "type": "integer", "minimum": 1 } }), &[]),
+            "ai": pick(&["none", "not-generated", "generated"], "Leave out to include everything"), "side": pick(&["client", "server", "both"], "Mods only: who has to install it"), "not_categories": many("Leave out projects in any of these"), "updated": pick(&["week", "month", "quarter", "year"], "Only projects updated this recently"), "stable": { "type": "boolean", "description": "Only projects with a version on the release channel" }, "open_source": { "type": "boolean", "description": "Only projects that link their source code" }, "sort": pick(&SORTS.iter().map(|s| s.0).collect::<Vec<_>>(), ""), "page": { "type": "integer", "minimum": 1 } }), &[]),
         tool("get_project", "Read a project", true, "Full details and versions of a public project, or of one of the person's own drafts.", json!({ "project": s("Slug or id") }), &["project"]),
         tool("list_my_projects", "List my projects", true, "The person's own projects, drafts included.", json!({}), &[]),
         tool("get_options", "Get valid values", true, "Categories, licenses, loaders and Minecraft versions you can use in drafts.", json!({}), &[]),

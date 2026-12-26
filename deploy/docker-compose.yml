@@ -1,0 +1,51 @@
+# Fetch on your own server: the site, HTTPS in front of it, and a small helper that installs new versions by itself.
+# Set it up with SELF-HOSTING.md. In short: copy .env.example to .env, fill it in, then `docker compose up -d`.
+name: fetch
+
+services:
+  fetch:
+    image: ${FETCH_IMAGE:-ghcr.io/rexsystems/fetch:latest}
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - data:/data
+      - ./backups:/backups
+    expose:
+      - "8787"
+    labels:
+      - fetch.update=true
+
+  # HTTPS with a free certificate that renews itself.
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - fetch
+
+  # Looks for a new image every minute, the way a push to main used to reach Cloudflare. Before it switches, it backs up
+  # the database, and if the new version doesn't come up healthy it goes back to the one before.
+  updater:
+    image: docker:cli
+    restart: unless-stopped
+    env_file: .env
+    working_dir: ${PWD}
+    entrypoint: ["sh", "./updater.sh"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # The same path as on the host, so `docker compose` here finds .env and the Caddyfile where the host has them.
+      - ${PWD}:${PWD}
+      - data:/data:ro
+
+volumes:
+  data:
+  caddy-data:
+  caddy-config:

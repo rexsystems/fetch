@@ -129,8 +129,27 @@ pub struct Offer { pub id: String, pub title: String, pub kind: Kind, pub here: 
 
 /// What someone is looking for. The same words work on the site, in the API and through the MCP server.
 #[derive(Debug, Clone, Default)]
-pub struct Search { pub q: String, pub kind: Option<Kind>, pub categories: Vec<String>, pub loaders: Vec<String>, pub games: Vec<String>, pub license: String, pub ai: String, pub side: String, pub sort: String, pub page: i64, pub limit: i64 }
-pub struct Hits { pub list: Vec<Project>, pub total: i64, pub page: i64, pub pages: i64 }
+pub struct Search {
+    pub q: String, pub kind: Option<Kind>, pub categories: Vec<String>, pub loaders: Vec<String>, pub games: Vec<String>, pub license: String, pub ai: String, pub side: String, pub sort: String, pub page: i64, pub limit: i64,
+    /// Categories to leave out.
+    pub without: Vec<String>,
+    /// Updated in the last "week", "month", "quarter" or "year".
+    pub updated: String,
+    /// Only projects with a version on the release channel.
+    pub stable: bool,
+    /// Only projects that link their source code.
+    pub source: bool,
+    /// The type was picked on the page for every project, not by being on its own page.
+    pub typed: bool,
+}
+/// How many results each choice would give. For loaders, versions and the license, that counts as if that one choice were swapped in;
+/// for categories, as if it were added, because categories narrow the list.
+#[derive(Debug, Clone, Default)]
+pub struct Facets { pub kind: BTreeMap<String, i64>, pub category: BTreeMap<String, i64>, pub loader: BTreeMap<String, i64>, pub game: BTreeMap<String, i64>, pub license: BTreeMap<String, i64> }
+impl Facets {
+    pub fn is_empty(&self) -> bool { self.kind.is_empty() && self.category.is_empty() && self.loader.is_empty() && self.game.is_empty() && self.license.is_empty() }
+}
+pub struct Hits { pub list: Vec<Project>, pub total: i64, pub page: i64, pub pages: i64, pub facets: Facets }
 
 /// Key and value pairs in the order they came, from a query or a form.
 #[derive(Debug, Clone, Default)]

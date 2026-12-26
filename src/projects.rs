@@ -100,40 +100,76 @@ pub async fn projects_of(c: &Core, user: &str, all: bool) -> Res<Vec<Project>> {
     q!(c, format!("SELECT {CARD}, {cols} {FROM} WHERE {w} ORDER BY p.updated_at DESC LIMIT 300"), user).all().await
 }
 
-/// The queries for one page of results: how many there are, and the page itself.
-pub fn search_queries(c: &Core, s: &Search) -> Res<Option<(Query, Query)>> {
+/// The WHERE part of a search. `skip` leaves out one filter, so its choices can be counted as if it were changed.
+struct Filter { from: &'static str, w: Vec<String>, args: Vec<String>, ranked: bool }
+fn filter(s: &Search, skip: &str) -> Option<Filter> {
     let mut w = vec!["p.status = 'published'".to_string()];
     let mut args: Vec<String> = vec![];
     let terms = input::search_terms(&s.q);
-    if terms.is_none() && !s.q.trim().is_empty() { return Ok(None) }
+    if terms.is_none() && !s.q.trim().is_empty() { return None }
     let from = if terms.is_some() { "FROM projects_fts f JOIN projects p ON p.id = f.project_id JOIN users u ON u.id = p.owner_id" } else { FROM };
     if let Some(t) = &terms { w.push("projects_fts MATCH ?".into()); args.push(t.clone()) }
-    if let Some(k) = s.kind { w.push("p.kind = ?".into()); args.push(k.id().into()) }
-    if !s.license.is_empty() { w.push("p.license = ?".into()); args.push(s.license.clone()) }
+    if let Some(k) = s.kind.filter(|_| skip != "kind") { w.push("p.kind = ?".into()); args.push(k.id().into()) }
+    if !s.license.is_empty() && skip != "license" { w.push("p.license = ?".into()); args.push(s.license.clone()) }
     match s.ai.as_str() { "none" => w.push("p.ai = 'none' AND p.ai_stated = 1".into()), "not-generated" => w.push("p.ai != 'generated'".into()), "generated" => w.push("p.ai = 'generated'".into()), _ => {} }
     match s.side.as_str() { "client" | "server" => { w.push("p.side IN (?, 'either')".into()); args.push(s.side.clone()) } "both" => w.push("p.side = 'both'".into()), _ => {} }
+    if let Some(days) = updated_days(&s.updated) { w.push(format!("p.updated_at >= {}", now() - days * DAY)) }
+    if s.stable { w.push("EXISTS (SELECT 1 FROM versions v WHERE v.project_id = p.id AND v.status = 'published' AND v.channel = 'release')".into()) }
+    if s.source { w.push("COALESCE(json_extract(p.links, '$.source'), '') != ''".into()) }
     // Categories narrow the list; loaders and game versions mean "works on any of these".
     for x in s.categories.iter().take(6) { w.push("EXISTS (SELECT 1 FROM project_tags t WHERE t.project_id = p.id AND t.kind = 'category' AND t.value = ?)".into()); args.push(x.clone()) }
+    let without: Vec<&String> = s.without.iter().filter(|x| !s.categories.contains(x)).take(10).collect();
+    if !without.is_empty() { w.push("NOT EXISTS (SELECT 1 FROM project_tags t WHERE t.project_id = p.id AND t.kind = 'category' AND t.value IN (SELECT value FROM json_each(?)))".into()); args.push(serde_json::to_string(&without).ok()?) }
     for (kind, list) in [("loader", &s.loaders), ("game", &s.games)] {
-        if list.is_empty() { continue }
+        if list.is_empty() || skip == kind { continue }
         w.push(format!("EXISTS (SELECT 1 FROM project_tags t WHERE t.project_id = p.id AND t.kind = '{kind}' AND t.value IN (SELECT value FROM json_each(?)))"));
-        args.push(serde_json::to_string(&list[..list.len().min(30)])?);
+        args.push(serde_json::to_string(&list[..list.len().min(30)]).ok()?);
     }
-    let order = match s.sort.as_str() {
-        "downloads" => "p.downloads DESC", "follows" => "p.follows DESC", "newest" => "p.published_at DESC", "updated" => "p.updated_at DESC", "trending" => "p.trend DESC, p.downloads DESC",
-        _ if terms.is_some() => "bm25(projects_fts, 0, 10, 3, 6) - ln(p.downloads + 2) / 4", _ => "p.downloads DESC",
-    };
-    let (w, limit) = (w.join(" AND "), if s.limit > 0 { s.limit.min(100) } else { 24 });
-    let args = |more: &[i64]| args.iter().map(Arg::from).chain(more.iter().map(|n| Arg::from(*n))).collect();
-    Ok(Some((Query::new(&c.db, &format!("SELECT count(*) n {from} WHERE {w}"), args(&[]))?, Query::new(&c.db, &format!("SELECT {CARD} {from} WHERE {w} ORDER BY {order}, p.id LIMIT ? OFFSET ?"), args(&[limit, (s.page.max(1) - 1) * limit]))?)))
+    Some(Filter { from, w, args, ranked: terms.is_some() })
 }
-pub async fn search(c: &Core, s: &Search) -> Res<Hits> {
+fn to_args(list: &[String], more: &[i64]) -> Vec<Arg> { list.iter().map(Arg::from).chain(more.iter().map(|n| Arg::from(*n))).collect() }
+
+/// The queries for one page of results: how many there are, and the page itself.
+pub fn search_queries(c: &Core, s: &Search) -> Res<Option<(Query, Query)>> {
+    let Some(f) = filter(s, "") else { return Ok(None) };
+    let order = match s.sort.as_str() {
+        "downloads" => "p.downloads DESC", "follows" => "p.follows DESC", "newest" => "p.published_at DESC", "updated" => "p.updated_at DESC", "trending" => "p.trend DESC, p.downloads DESC", "name" => "p.title COLLATE NOCASE",
+        _ if f.ranked => "bm25(projects_fts, 0, 10, 3, 6) - ln(p.downloads + 2) / 4", _ => "p.downloads DESC",
+    };
+    let (w, from, limit) = (f.w.join(" AND "), f.from, if s.limit > 0 { s.limit.min(100) } else { 24 });
+    Ok(Some((Query::new(&c.db, &format!("SELECT count(*) n {from} WHERE {w}"), to_args(&f.args, &[]))?, Query::new(&c.db, &format!("SELECT {CARD} {from} WHERE {w} ORDER BY {order}, p.id LIMIT ? OFFSET ?"), to_args(&f.args, &[limit, (s.page.max(1) - 1) * limit]))?)))
+}
+
+/// One count per choice, for the filters next to the results.
+fn facet_queries(c: &Core, s: &Search) -> Res<Vec<(&'static str, Query)>> {
+    let mut out = vec![];
+    let tag = |kind: &'static str| -> Res<Option<(&'static str, Query)>> {
+        let Some(f) = filter(s, kind) else { return Ok(None) };
+        let sql = format!("SELECT x.value AS v, count(*) AS n {} JOIN project_tags x ON x.project_id = p.id AND x.kind = '{kind}' WHERE {} GROUP BY x.value", f.from, f.w.join(" AND "));
+        Ok(Some((kind, Query::new(&c.db, &sql, to_args(&f.args, &[]))?)))
+    };
+    if s.kind.is_some() { out.extend(tag("category")?); if s.kind.is_some_and(|k| !k.loaders().is_empty()) { out.extend(tag("loader")?) } }
+    out.extend(tag("game")?);
+    if s.kind.is_none() || s.typed { if let Some(f) = filter(s, "kind") { out.push(("kind", Query::new(&c.db, &format!("SELECT p.kind AS v, count(*) AS n {} WHERE {} GROUP BY p.kind", f.from, f.w.join(" AND ")), to_args(&f.args, &[]))?)) } }
+    if let Some(f) = filter(s, "license") { out.push(("license", Query::new(&c.db, &format!("SELECT p.license AS v, count(*) AS n {} WHERE {} GROUP BY p.license", f.from, f.w.join(" AND ")), to_args(&f.args, &[]))?)) }
+    Ok(out)
+}
+
+pub async fn search(c: &Core, s: &Search, facets: bool) -> Res<Hits> {
     let limit = if s.limit > 0 { s.limit.min(100) } else { 24 };
-    let Some((n, list)) = search_queries(c, s)? else { return Ok(Hits { list: vec![], total: 0, page: 1, pages: 1 }) };
-    let r = c.batch(vec![n, list]).await?;
+    let Some((n, list)) = search_queries(c, s)? else { return Ok(Hits { list: vec![], total: 0, page: 1, pages: 1, facets: Facets::default() }) };
+    let more = if facets { facet_queries(c, s)? } else { vec![] };
+    let names: Vec<&str> = more.iter().map(|m| m.0).collect();
+    let r = c.batch([n, list].into_iter().chain(more.into_iter().map(|m| m.1)).collect()).await?;
     #[derive(Deserialize)] struct N { n: i64 }
+    #[derive(Deserialize)] struct Count { v: String, n: i64 }
     let total = r[0].results::<N>()?.first().map_or(0, |n| n.n);
-    Ok(Hits { list: r[1].results()?, total, page: s.page.max(1), pages: ((total + limit - 1) / limit).max(1) })
+    let mut f = Facets::default();
+    for (name, res) in names.iter().zip(&r[2..]) {
+        let into = match *name { "kind" => &mut f.kind, "category" => &mut f.category, "loader" => &mut f.loader, "game" => &mut f.game, _ => &mut f.license };
+        for x in res.results::<Count>()? { into.insert(x.v, x.n); }
+    }
+    Ok(Hits { list: r[1].results()?, total, page: s.page.max(1), pages: ((total + limit - 1) / limit).max(1), facets: f })
 }
 
 // ---------------------------------------------------------------- writing projects

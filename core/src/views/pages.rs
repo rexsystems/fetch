@@ -5,6 +5,7 @@ use crate::catalog::*;
 use crate::model::*;
 use crate::util::*;
 use maud::{Markup, html};
+use std::collections::BTreeMap;
 
 pub struct Home<'a> { pub lead: Option<&'a Project>, pub download: Option<&'a Version>, pub fresh: &'a [Project], pub popular: &'a [Project], pub chest: &'a [Project], pub trending: &'a [Project], pub tags: &'a TagMap, pub known: &'a [String], pub counts: &'a [Counted], pub signed_in: bool, pub base: &'a str }
 
@@ -89,47 +90,98 @@ pub fn query(s: &Search, page: i64) -> String {
     let mut out = String::from("?");
     let mut add = |k: &str, v: &str| if !v.is_empty() { if out.len() > 1 { out.push('&') } out += k; out.push('='); out += &enc(v) };
     add("q", &s.q);
+    if s.typed { if let Some(k) = s.kind { add("type", k.id()) } }
     for (k, list) in [("c", &s.categories), ("l", &s.loaders), ("v", &s.games)] { for v in list { add(k, v) } }
+    for v in &s.without { add("nc", v) }
     add("license", &s.license);
     add("ai", &s.ai);
     add("side", &s.side);
+    add("updated", &s.updated);
+    if s.stable { add("stable", "1") }
+    if s.source { add("source", "1") }
     if s.sort != "relevance" { add("sort", &s.sort) }
     if page > 1 { add("page", &page.to_string()) }
     out
 }
 
+/// A count next to a choice. Nothing while the counts aren't known, so a page without them looks as it did.
+fn tally(f: &BTreeMap<String, i64>, v: &str, shown: bool) -> Markup {
+    html! { @if shown { span.n { (thousands(f.get(v).copied().unwrap_or(0))) } } }
+}
+
 #[inline(never)]
 pub fn discover(s: &Search, hits: &Hits, tags: &TagMap, known: &[String], cards: bool) -> Markup {
-    let at = s.kind.map_or("/search", |k| k.path());
+    let at = if s.typed { "/search" } else { s.kind.map_or("/search", |k| k.path()) };
     let noun = s.kind.map_or("projects".into(), |k| k.many().to_lowercase());
     let without = |f: fn(&mut Search) -> &mut Vec<String>, v: &str| { let mut n = s.clone(); f(&mut n).retain(|x| x != v); query(&n, 1) };
+    let untyped = || { let mut n = s.clone(); n.kind = None; n.typed = false; n.categories.clear(); n.without.clear(); n.loaders.clear(); n.side.clear(); query(&n, 1) };
     let clear = |f: fn(&mut Search) -> &mut String| { let mut n = s.clone(); f(&mut n).clear(); query(&n, 1) };
+    let off = |f: fn(&mut Search) -> &mut bool| { let mut n = s.clone(); *f(&mut n) = false; query(&n, 1) };
+    let cat = |c: &str| -> String { s.kind.and_then(|k| k.category(c)).unwrap_or(c).into() };
     let mut chips: Vec<(String, String)> = vec![];
     if !s.q.is_empty() { chips.push((format!("\"{}\"", s.q), clear(|n| &mut n.q))) }
-    for c in &s.categories { chips.push((s.kind.and_then(|k| k.category(c)).unwrap_or(c).into(), without(|n| &mut n.categories, c))) }
+    if let Some(k) = s.kind.filter(|_| s.typed) { chips.push((k.many().into(), untyped())) }
+    for c in &s.categories { chips.push((cat(c), without(|n| &mut n.categories, c))) }
+    for c in s.without.iter().filter(|c| !s.categories.contains(c)) { chips.push((format!("Not {}", cat(c).to_lowercase()), without(|n| &mut n.without, c))) }
     for l in &s.loaders { chips.push((loader(l).into(), without(|n| &mut n.loaders, l))) }
     for g in &s.games { chips.push((g.clone(), without(|n| &mut n.games, g))) }
     if !s.license.is_empty() { chips.push((license(&s.license).into(), clear(|n| &mut n.license))) }
     if let Some(a) = AI_FILTERS.iter().find(|a| a.0 == s.ai) { chips.push((a.1.into(), clear(|n| &mut n.ai))) }
     if let Some(a) = SIDE_FILTERS.iter().find(|a| a.0 == s.side) { chips.push((a.1.into(), clear(|n| &mut n.side))) }
+    if let Some(u) = UPDATED_FILTERS.iter().find(|u| u.0 == s.updated) { chips.push((format!("Updated in the {}", u.1.to_lowercase()), clear(|n| &mut n.updated))) }
+    if s.stable { chips.push(("Stable release".into(), off(|n| &mut n.stable))) }
+    if s.source { chips.push(("Open source".into(), off(|n| &mut n.source))) }
     let loaders = s.kind.map(|k| k.loaders().to_vec()).unwrap_or_default();
     let ai_options = std::iter::once(("", "Show everything")).chain(AI_FILTERS.iter().copied());
+    let f = &hits.facets;
+    let counted = !f.is_empty();
+    // Versions that have something first; the rest, and the ones nothing is made for yet, behind "More versions".
+    let (first, rest): (Vec<&String>, Vec<&String>) = if counted {
+        let mut first: Vec<&String> = known.iter().filter(|v| s.games.contains(v) || f.game.get(*v).is_some_and(|n| *n > 0)).take(8).collect();
+        if first.is_empty() { first = known.iter().take(8).collect() }
+        let rest = known.iter().filter(|v| !first.contains(v)).collect();
+        (first, rest)
+    } else { (known.iter().take(8).collect(), known.iter().skip(8).collect()) };
+    let mut licenses: Vec<(String, String)> = vec![(String::new(), "Any license".into())];
+    licenses.extend(LICENSES.iter().filter(|(v, _)| !counted || *v == s.license || f.license.get(*v).is_some_and(|n| *n > 0)).map(|(v, l)| (v.to_string(), if counted { format!("{l} ({})", thousands(f.license.get(*v).copied().unwrap_or(0))) } else { l.to_string() })));
+    let vrow = |v: &String| html! { label.check.vrow.none[counted && !s.games.contains(v) && f.game.get(v).copied().unwrap_or(0) == 0] data-v=(v) { input type="checkbox" name="v" value=(v) checked[s.games.contains(v)]; span { (v) } (tally(&f.game, v, counted)) } };
     html! { form action=(at) data-filters {
-        @if let Some(k) = s.kind { (page_head(k.id(), k.many(), html! { (k.about()) }, html! { @if k.is_jar() { a.btn href="/check" { (i("shield")) "Check your server" } } })) } @else {
+        @if let Some(k) = s.kind.filter(|_| !s.typed) { (page_head(k.id(), k.many(), html! { (k.about()) }, html! { @if k.is_jar() { a.btn href="/check" { (i("shield")) "Check your server" } } })) } @else {
             div.page-head { div.wrap { div { h1 { @if s.q.is_empty() { "Every project" } @else { "Results for \"" (s.q) "\"" } } p { "Plugins, mods, packs and shaders in one list." } } } }
         }
         div.wrap.discover {
             details.filters open {
                 summary.btn { (i("filter")) "Filters" @if !chips.is_empty() { " (" (chips.len()) ")" } }
                 div.filters-in {
-                    @if let Some(k) = s.kind { fieldset { legend { "Category" } @for (v, l) in k.categories() { (check("c", v, s.categories.iter().any(|c| c == v), html! { (i(v)) span { (l) } })) } } }
-                    @if !loaders.is_empty() { fieldset { legend { (if s.kind == Some(Kind::Shader) { "Shader loader" } else { "Runs on" }) } @for l in &loaders { (check("l", l, s.loaders.iter().any(|x| x == l), html! { span { (loader(l)) } })) } } }
+                    @if !chips.is_empty() { div.filters-top { span { (chips.len()) " in use" } a href=(at) { "Clear all" } } }
+                    @if s.kind.is_none() || s.typed { fieldset { legend { "Type" }
+                        label.check { input type="radio" name="type" value="" checked[s.kind.is_none()]; span { "Everything" } (tally(&f.kind, "", false)) }
+                        @for k in KINDS { label.check.none[counted && s.kind != Some(k) && f.kind.get(k.id()).copied().unwrap_or(0) == 0] { input type="radio" name="type" value=(k.id()) checked[s.kind == Some(k)]; (i(k.id())) span { (k.many()) } (tally(&f.kind, k.id(), counted)) } }
+                    } }
+                    @if let Some(k) = s.kind { fieldset.cats { legend { "Category" }
+                        @for (v, l) in k.categories() {
+                            @let (on, not) = (s.categories.iter().any(|c| c == v), s.without.iter().any(|c| c == v) && !s.categories.iter().any(|c| c == v));
+                            @let none = counted && !on && f.category.get(*v).copied().unwrap_or(0) == 0;
+                            div.cat.none[none].not[not] {
+                                label.check { input type="checkbox" name="c" value=(v) checked[on]; (i(v)) span { (l) } (tally(&f.category, v, counted && !not)) }
+                                label.hide data-tip={ "Hide " (l.to_lowercase()) } { input type="checkbox" name="nc" value=(v) checked[not] aria-label={ "Hide " (l.to_lowercase()) }; (icon("not", 14)) }
+                            }
+                        }
+                    } }
+                    @if !loaders.is_empty() { fieldset { legend { (if s.kind == Some(Kind::Shader) { "Shader loader" } else { "Runs on" }) } @for l in &loaders { @let on = s.loaders.iter().any(|x| x == l); label.check.none[counted && !on && f.loader.get(*l).copied().unwrap_or(0) == 0] { input type="checkbox" name="l" value=(l) checked[on]; span { (loader(l)) } (tally(&f.loader, l, counted)) } } } }
                     @if s.kind == Some(Kind::Mod) { fieldset { legend { "Who installs it" } @for (v, l) in std::iter::once(("", "Doesn't matter")).chain(SIDE_FILTERS.iter().copied()) { label.check { input type="radio" name="side" value=(v) checked[s.side == v]; span { (l) } } } } }
-                    fieldset { legend { "Minecraft version" }
-                        @for v in known.iter().take(8) { (check("v", v, s.games.contains(v), html! { span { (v) } })) }
-                        details open[known.iter().skip(8).any(|v| s.games.contains(v))] { summary { "Older versions" } div.scroll { @for v in known.iter().skip(8) { (check("v", v, s.games.contains(v), html! { span { (v) } })) } } }
+                    fieldset.versions-pick data-versions { legend { "Minecraft version" }
+                        div.vfind { label.sr for="vfind" { "Find a Minecraft version" } (i("search")) input id="vfind" type="search" placeholder="Find a version" autocomplete="off" inputmode="decimal" data-vfind; }
+                        div.vlist { @for v in &first { (vrow(v)) } }
+                        @if !rest.is_empty() { details.vmore open[rest.iter().any(|v| s.games.contains(v))] { summary { "More versions" } div.scroll.vlist { @for v in &rest { (vrow(v)) } } } }
+                        p.vnone hidden { "No version like that." }
                     }
-                    div.field { label for="flicense" { "License" } (select("flicense", "license", std::iter::once(("", "Any license")).chain(LICENSES.iter().copied()), &s.license)) }
+                    fieldset { legend { "Last updated" } @for (v, l) in std::iter::once(("", "Any time")).chain(UPDATED_FILTERS.iter().map(|u| (u.0, u.1))) { label.check { input type="radio" name="updated" value=(v) checked[s.updated == v]; span { (l) } } } }
+                    fieldset { legend { "Only show" }
+                        (check("stable", "1", s.stable, html! { span { "Has a stable release" } }))
+                        (check("source", "1", s.source, html! { span { "Open source" } }))
+                    }
+                    div.field { label for="flicense" { "License" } (select("flicense", "license", licenses.iter().map(|(v, l)| (v.as_str(), l.as_str())), &s.license)) }
                     fieldset { legend { "AI" } @for (v, l) in ai_options { label.check { input type="radio" name="ai" value=(v) checked[s.ai == v]; span { (l) } } } }
                     noscript { button.btn.primary type="submit" { "Apply filters" } }
                 }

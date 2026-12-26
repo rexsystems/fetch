@@ -1,0 +1,75 @@
+# Release to Fetch from GitHub Actions: `uses: rexsystems/fetch@main`. The example and every input are on
+# https://fetch.rexsystems.me/api#ci. It sends the file to the one-request release endpoint of the public API.
+name: Release to Fetch
+description: Upload a new version of a plugin, mod or pack to Fetch, checked and published in one step.
+branding:
+  icon: upload-cloud
+  color: blue
+
+inputs:
+  project:
+    description: The project's slug or id on Fetch.
+    required: true
+  file:
+    description: The file to upload. A pattern like build/libs/*.jar works; files ending in -sources.jar or -javadoc.jar are left out.
+    required: true
+  key:
+    description: An API key from Settings, Keys, with "Write drafts", and "Publish" too if publish is true. Keep it in a repository secret.
+    required: true
+  number:
+    description: The version number. Left empty, it's the tag without a leading v when the workflow runs for a tag or a release, otherwise read from the file.
+    default: ""
+  channel:
+    description: release, beta or alpha. Left empty, a release marked as a pre-release on GitHub becomes beta.
+    default: ""
+  changelog:
+    description: What changed, in Markdown. Left empty, it's the GitHub release's text when there is one.
+    default: ""
+  loaders:
+    description: Loaders or server software, with commas, like paper,folia. Left empty, read from the file.
+    default: ""
+  game-versions:
+    description: Minecraft versions, with commas, like 1.21.4,1.21.5. Left empty, read from the file.
+    default: ""
+  name:
+    description: The file name people download. Left empty, the file's own name.
+    default: ""
+  publish:
+    description: true makes the version public right away (a new account's first project still waits for a moderator). false leaves a draft.
+    default: "true"
+  url:
+    description: The Fetch site to send it to.
+    default: https://fetch.rexsystems.me
+
+outputs:
+  version-id:
+    description: The new version's id.
+    value: ${{ steps.send.outputs.version-id }}
+  status:
+    description: published, review or draft.
+    value: ${{ steps.send.outputs.status }}
+  check:
+    description: What the file check said, clean, review or blocked.
+    value: ${{ steps.send.outputs.check }}
+  edit-url:
+    description: Where the version can be edited.
+    value: ${{ steps.send.outputs.edit-url }}
+
+runs:
+  using: composite
+  steps:
+    - id: send
+      shell: bash
+      env:
+        PROJECT: ${{ inputs.project }}
+        FILE: ${{ inputs.file }}
+        KEY: ${{ inputs.key }}
+        NUMBER: ${{ inputs.number }}
+        CHANNEL: ${{ inputs.channel }}
+        CHANGELOG: ${{ inputs.changelog }}
+        LOADERS: ${{ inputs.loaders }}
+        GAMES: ${{ inputs.game-versions }}
+        NAME: ${{ inputs.name }}
+        PUBLISH: ${{ inputs.publish }}
+        SITE: ${{ inputs.url }}
+      run: bash "$GITHUB_ACTION_PATH/scripts/release.sh"

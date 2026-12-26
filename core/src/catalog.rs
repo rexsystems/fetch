@@ -103,7 +103,10 @@ pub fn side(id: &str) -> Option<&'static str> { SIDES.iter().find(|s| s.0 == id)
 pub const SIDE_FILTERS: Pairs = &[("client", "Only players need it"), ("server", "Only the server needs it"), ("both", "Needed on both")];
 pub const CHANNELS: Pairs = &[("release", "Release"), ("beta", "Beta"), ("alpha", "Alpha")];
 pub fn channel(id: &str) -> &str { label_in(CHANNELS, id).unwrap_or(id) }
-pub const SORTS: Pairs = &[("relevance", "Best match"), ("trending", "Trending"), ("downloads", "Downloads"), ("follows", "Followers"), ("newest", "Newest"), ("updated", "Recently updated")];
+pub const SORTS: Pairs = &[("relevance", "Best match"), ("trending", "Trending"), ("downloads", "Downloads"), ("follows", "Followers"), ("newest", "Newest"), ("updated", "Recently updated"), ("name", "Name")];
+/// How recently a project was updated, and how many days that is.
+pub const UPDATED_FILTERS: &[(&str, &str, i64)] = &[("week", "Past week", 7), ("month", "Past month", 30), ("quarter", "Past 3 months", 91), ("year", "Past year", 365)];
+pub fn updated_days(id: &str) -> Option<i64> { UPDATED_FILTERS.iter().find(|u| u.0 == id).map(|u| u.2) }
 pub const AI_FILTERS: Pairs = &[("not-generated", "Hide made with AI"), ("none", "Only no AI"), ("generated", "Only made with AI")];
 pub const REPORTS: Pairs = &[("malware", "It's harmful to servers or players"), ("stolen", "It's someone else's work"), ("ai", "AI use isn't labelled"), ("other", "Something else")];
 
