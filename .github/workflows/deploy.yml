@@ -1,0 +1,62 @@
+# Every push to main goes live on Cloudflare once the tests pass: database changes first, then the Worker.
+# It needs two repository secrets: CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID. Until both are set it skips the
+# deploy instead of failing. Secrets set on the Worker itself (TURNSTILE_SECRET and the rest) stay as they are.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time, in order, so an older push never lands after a newer one.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p fetch-core
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - id: ready
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Skipping the deploy: add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID to the repository secrets."
+          fi
+      - if: steps.ready.outputs.go
+        uses: actions/checkout@v4
+      - if: steps.ready.outputs.go
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - if: steps.ready.outputs.go
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm
+      - if: steps.ready.outputs.go
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - if: steps.ready.outputs.go
+        run: npm ci
+      - if: steps.ready.outputs.go
+        run: command -v worker-build >/dev/null || cargo install --locked worker-build@0.9.0
+      - if: steps.ready.outputs.go
+        run: npm run deploy
