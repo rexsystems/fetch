@@ -35,7 +35,8 @@ export const forget = () => got.clear();
 
 const bone = (w, h = "1em", more = "") => el("span.bone", { style: undefined, "data-w": w, "data-h": h, class: `bone ${more}` });
 const size = (root) => { for (const b of $$(".bone", root)) { b.style.width = b.dataset.w; b.style.height = b.dataset.h; } return root; };
-const cards = (n = 12) => el("ul.rows.cards", { "aria-hidden": "true" }, Array.from({ length: n }, (_, i) => el("li.row.ghost", {}, el("span.art.bone"), el("span.pic.pic-m.bone"), el("div.row-main", {}, el("h3", {}, bone(`${50 + (i * 17) % 40}%`)), el("p.by", {}, bone("6rem")), el("p.sum", {}, bone("100%"), bone("92%"), bone("60%"))), el("div.row-end", {}, bone("100%", "1.25em")))));
+// The waiting rows take the shape the person picked, cards or the list.
+const cards = (n = 12, list = /(^|; )view=list/.test(document.cookie)) => el(list ? "ul.rows" : "ul.rows.cards", { "aria-hidden": "true" }, Array.from({ length: n }, (_, i) => el("li.row.ghost", {}, el("span.art.bone"), el("span.pic.pic-m.bone"), el("div.row-main", {}, el("h3", {}, bone(`${50 + (i * 17) % 40}%`)), el("p.by", {}, bone("6rem")), el("p.sum", {}, bone("100%"), bone("92%"), bone("60%"))), el("div.row-end", {}, bone("100%", "1.25em")))));
 const lines = (list) => list.map((w) => el("p", {}, bone(w)));
 
 function skeleton(u, a) {
@@ -59,7 +60,7 @@ function skeleton(u, a) {
     return el("div.waiting", { "aria-hidden": "true" }, el("div.page-head", {}, el("div.wrap", {}, el("div", {}, el("h1", {}, a?.textContent?.length < 30 && a.closest("nav") ? a.textContent.trim() : bone("12rem")), el("p", {}, bone("60%"))))),
       el("div.wrap.discover", {}, el("div.filters", {}, lines(["60%", "80%", "70%", "75%", "65%", "80%", "60%", "72%"])), el("section", {}, bone("100%", "3.6rem"), el("div.listhead", {}, bone("7rem"), bone("14rem", "2.75rem")), cards())));
   }
-  if (!first) return el("div.waiting", { "aria-hidden": "true" }, el("section.hero", {}, el("div.wrap.hero-in", {}, el("div.hero-copy", {}, el("h1", {}, "What should we fetch?")), el("div.chest", {}, el("p.chest-name", {}, el("b", {}, "Chest")), el("ul.slots", {}, Array.from({ length: 24 }, () => el("li", {}, el("span.slot"))))))), el("div.wrap.band", {}, cards(4)));
+  if (!first) return el("div.waiting", { "aria-hidden": "true" }, el("section.hero", {}, el("div.wrap.hero-in", {}, el("div.hero-copy", {}, el("h1", {}, "What should we fetch?")), el("div.chest", {}, el("p.chest-name", {}, el("b", {}, "Chest")), el("ul.slots", {}, Array.from({ length: 24 }, () => el("li", {}, el("span.slot"))))))), el("div.wrap.band", {}, cards(4, false)));
   return el("div.waiting", { "aria-hidden": "true" }, el("div.wrap.band", {}, el("h1", {}, a?.textContent?.trim().length < 40 ? a.textContent.trim() : bone("16rem")), lines(["70%", "64%", "68%", "40%"]), cards(4)));
 }
 
