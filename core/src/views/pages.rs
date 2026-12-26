@@ -84,6 +84,26 @@ pub fn home(h: Home) -> Markup {
 
 // ---------------------------------------------------------------- search
 
+/// A page for one category or one loader of a kind, like "Economy plugins" or "Mods for Fabric". Search engines get these as pages of their own.
+pub struct Focus { pub heading: String, pub title: String, pub about: String, pub path: String }
+pub fn focus(s: &Search) -> Option<Focus> {
+    let k = s.kind.filter(|_| !s.typed)?;
+    let plain = s.q.is_empty() && s.games.is_empty() && s.license.is_empty() && s.ai.is_empty() && s.side.is_empty() && s.sort.is_empty() && s.page <= 1 && s.without.is_empty() && s.updated.is_empty() && !s.stable && !s.source;
+    if !plain || s.categories.len() + s.loaders.len() != 1 { return None }
+    let noun = k.many().to_lowercase();
+    let (heading, key, id) = if let Some(c) = s.categories.first() {
+        let label = k.category(c)?;
+        (if k == Kind::Shader { format!("Shaders: {}", label.to_lowercase()) } else { format!("{label} {noun}") }, "c", c)
+    } else {
+        let l = s.loaders.first()?;
+        if !k.loaders().contains(&l.as_str()) { return None }
+        (format!("{} for {}", k.many(), loader(l)), "l", l)
+    };
+    let title = if heading.starts_with(k.many()) { format!("Minecraft {}{}", noun, &heading[k.many().len()..]) } else { format!("Minecraft {}", heading.to_lowercase()) };
+    let about = format!("Free {title}, with the Minecraft versions each one runs on and whether AI was used. Download in one click, or check your server for updates.");
+    Some(Focus { path: format!("{}?{key}={}", k.path(), enc(id)), heading, title, about })
+}
+
 /// The address of this search with something changed.
 #[inline(never)]
 pub fn query(s: &Search, page: i64) -> String {
@@ -146,11 +166,11 @@ pub fn discover(s: &Search, hits: &Hits, tags: &TagMap, known: &[String], cards:
     licenses.extend(LICENSES.iter().filter(|(v, _)| !counted || *v == s.license || f.license.get(*v).is_some_and(|n| *n > 0)).map(|(v, l)| (v.to_string(), if counted { format!("{l} ({})", thousands(f.license.get(*v).copied().unwrap_or(0))) } else { l.to_string() })));
     let vrow = |v: &String| html! { label.check.vrow.none[counted && !s.games.contains(v) && f.game.get(v).copied().unwrap_or(0) == 0] data-v=(v) { input type="checkbox" name="v" value=(v) checked[s.games.contains(v)]; span { (v) } (tally(&f.game, v, counted)) } };
     html! { form action=(at) data-filters {
-        @if let Some(k) = s.kind.filter(|_| !s.typed) { (page_head(k.id(), k.many(), html! { (k.about()) }, html! { @if k.is_jar() { a.btn href="/check" { (i("shield")) "Check your server" } } })) } @else {
+        @if let Some(k) = s.kind.filter(|_| !s.typed) { @let f = focus(s); (page_head(k.id(), f.as_ref().map_or(k.many(), |f| &f.heading), html! { (k.about()) }, html! { @if k.is_jar() { a.btn href="/check" { (i("shield")) "Check your server" } } })) } @else {
             div.page-head { div.wrap { div { h1 { @if s.q.is_empty() { "Every project" } @else { "Results for \"" (s.q) "\"" } } p { "Plugins, mods, packs and shaders in one list." } } } }
         }
         div.wrap.discover {
-            details.filters open {
+            details.filters {
                 summary.btn { (i("filter")) "Filters" @if !chips.is_empty() { " (" (chips.len()) ")" } }
                 div.filters-in {
                     @if !chips.is_empty() { div.filters-top { span { (chips.len()) " in use" } a href=(at) { "Clear all" } } }

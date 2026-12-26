@@ -175,6 +175,8 @@ pub struct Stats { pub script: String, pub id: String, pub origin: String }
 pub struct Meta<'a> {
     pub title: &'a str, pub about: &'a str, pub path: &'a str, pub image: Option<String>, pub hidden: bool, pub notice: &'a str, pub error: &'a str, pub current: &'a str, pub home: bool, pub turnstile: bool, pub secret: bool,
     pub feed: Option<String>, pub data: Option<String>,
+    /// What Open Graph calls the page: "website" when empty, or "profile".
+    pub og: &'a str,
     /// Another site this page may ask something, for the security policy.
     pub asks: &'a str,
 }
@@ -195,10 +197,12 @@ pub fn layout(l: &Look, m: Meta, body: Markup) -> String {
                 meta charset="utf-8"; meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content";
                 title { @if m.title == "Fetch" { "Fetch: free Minecraft plugins, mods, packs and shaders" } @else { (m.title) " on Fetch" } }
                 meta name="description" content=(if m.about.is_empty() { "Free Minecraft plugins, mods, resource packs, datapacks and shaders. Search by version and loader, and see where AI was used." } else { m.about });
-                @if m.hidden { meta name="robots" content="noindex"; }
-                @if !m.path.is_empty() { link rel="canonical" href={ (l.base) (m.path) }; }
-                meta property="og:title" content=(m.title); meta property="og:site_name" content="Fetch";
-                @if !m.about.is_empty() { meta property="og:description" content=(m.about); }
+                // A page is only offered to search engines when it says where it lives. Private pages, filtered lists and errors don't.
+                @if m.hidden || m.path.is_empty() { meta name="robots" content="noindex"; } @else { meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1"; }
+                @if !m.path.is_empty() { link rel="canonical" href={ (l.base) (m.path) }; meta property="og:url" content={ (l.base) (m.path) }; }
+                meta property="og:type" content=(if m.og.is_empty() { "website" } else { m.og }); meta property="og:locale" content="en_US";
+                meta property="og:title" content=(m.title); meta property="og:site_name" content="Fetch"; meta name="twitter:title" content=(m.title);
+                @if !m.about.is_empty() { meta property="og:description" content=(m.about); meta name="twitter:description" content=(m.about); }
                 meta property="og:image" content={ (l.base) (m.image.as_deref().unwrap_or("/img/og.jpg")) }; meta name="twitter:card" content=(if m.image.is_some() { "summary" } else { "summary_large_image" });
                 meta name="theme-color" content="#0e1430"; meta name="color-scheme" content="light dark";
                 link rel="icon" href="/favicon.svg" type="image/svg+xml"; link rel="search" type="application/opensearchdescription+xml" title="Fetch" href="/opensearch.xml";

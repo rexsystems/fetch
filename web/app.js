@@ -30,7 +30,8 @@ function page(root) {
   const flash = $("[data-flash]", root);
   if (flash) { toast(flash.textContent.trim()); flash.remove(); const u = new URL(location.href); if (u.searchParams.has("m")) { u.searchParams.delete("m"); history.replaceState(history.state, "", u); } }
   const narrow = $(".filters", root);
-  if (narrow && matchMedia("(max-width: 62rem)").matches) narrow.open = false;
+  // The filters start closed, so a phone doesn't jump when the page loads. A wide screen shows them anyway, and older browsers that can't are opened here.
+  if (narrow && !matchMedia("(max-width: 58rem)").matches && !CSS.supports("selector(::details-content)")) narrow.open = true;
   clearTimeout(page.poll);
   if ($("[data-poll]", root)) page.poll = setTimeout(refresh, Number($("[data-poll]", root).dataset.poll) * 1000);
   chest(root);

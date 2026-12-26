@@ -314,6 +314,18 @@ ok((await again.post("/login/code", { ticket: r.t.match(/name="ticket" value="([
 r = await mallory.get("/settings/security"); const other = r.t.match(/sessions\/end"[^>]*><input type="hidden" name="id" value="([^"]+)"/)?.[1];
 await mallory.post("/settings/sessions/end", { id: other }); ok((await phone.get("/manage")).s === 302, "log out another device from Settings");
 
+// --- what search engines get
+{
+  const seo = new Client();
+  const head = async (p) => (await seo.get(p)).t;
+  r = await head("/plugins?c=economy&x=" + tag); ok(/<link rel="canonical" href="[^"]*\/plugins\?c=economy"/.test(r) && /<h1>Economy plugins<\/h1>/.test(r), "one category has a page of its own");
+  r = await head("/plugins?c=economy&sort=downloads"); ok(/name="robots" content="noindex"/.test(r) && !/rel="canonical"/.test(r), "other filters aren't offered to search engines");
+  r = await head("/search?q=homes"); ok(/name="robots" content="noindex"/.test(r), "search results aren't either");
+  r = await head("/"); ok(/"SearchAction"/.test(r) && /property="og:url"/.test(r), "the front page says how to search the site");
+  r = await head("/sitemap.xml"); ok(r.includes("/plugins</loc>") && r.includes("/user/") && /\?c=[a-z-]+<\/loc>/.test(r), "the sitemap has kinds, categories and authors");
+  ok(/Disallow: \/admin/.test(await head("/robots.txt")), "robots keep crawlers out of private pages");
+}
+
 // --- the admin panel
 {
   const boss = await signup(`boss_${tag}`);

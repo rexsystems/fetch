@@ -197,7 +197,7 @@ async fn route(cx: &mut Cx, req: Option<&mut Request>) -> Res<Response> {
         ["made", name] if get => return match fetch_core::made::draw(name) { Some(s) => send(s, "image/svg+xml", 200, &[("Cache-Control", "public, max-age=31536000, immutable"), ("Access-Control-Allow-Origin", "*")]), None => send("Not found".into(), "text/plain", 404, &[]) },
         ["upload", token] if cx.method == Method::Put => return apart(upload_link(cx, req, token)).await,
         ["badge", slug, what] if get => return apart(badge(&c, slug, what.trim_end_matches(".svg"))).await,
-        ["robots.txt"] => return send(format!("User-agent: *\nDisallow: /manage\nDisallow: /settings\nDisallow: /dl/\nSitemap: {}/sitemap.xml\n", c.base), "text/plain", 200, &[]),
+        ["robots.txt"] => return send(format!("User-agent: *\nAllow: /\n{}\nSitemap: {}/sitemap.xml\n", ["/manage", "/settings", "/admin", "/moderation", "/new", "/import", "/lists", "/following", "/notifications", "/org/", "/dl/", "/upload/", "/api/v1/", "/mcp", "/oauth/", "/authorize", "/search?", "/*?*sort=", "/*?*page="].iter().map(|p| format!("Disallow: {p}")).collect::<Vec<_>>().join("\n"), c.base), "text/plain", 200, &[]),
         ["llms.txt"] => return send(format!("# Fetch\n\n> Free Minecraft plugins, mods, modpacks, resource packs, datapacks and shaders. AI-made work is welcome and always labelled.\n\n- MCP server (search, and make drafts for a person to publish): {0}/mcp\n- JSON API: {0}/api, as OpenAPI: {0}/api/v1/openapi.json\n- How to connect: {0}/connect\n- Rules: {0}/rules\n", c.base), "text/plain; charset=utf-8", 200, &[]),
         ["opensearch.xml"] => return send(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><OpenSearchDescription xmlns=\"http://a9.com/-/spec/opensearch/1.1/\"><ShortName>Fetch</ShortName><Description>Free Minecraft plugins, mods and packs</Description><Image height=\"16\" width=\"16\" type=\"image/svg+xml\">{0}/favicon.svg</Image><Url type=\"text/html\" template=\"{0}/search?q={{searchTerms}}\"/></OpenSearchDescription>", c.base), "application/opensearchdescription+xml", 200, &[]),
         ["sitemap.xml"] => return apart(sitemap(&c)).await,
@@ -276,11 +276,54 @@ async fn feed(c: &Core, slug: &str) -> Res<Response> {
     send(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed xmlns=\"http://www.w3.org/2005/Atom\"><id>{at}</id><title>{}</title><updated>{}</updated><author><name>{}</name></author><link href=\"{at}\"/><link rel=\"self\" href=\"{at}/feed.xml\"/>{items}</feed>", xml(&p.title), iso(p.updated_at), xml(&p.owner)), "application/atom+xml; charset=utf-8", 200, &[])
 }
 async fn sitemap(c: &Core) -> Res<Response> {
-    #[derive(Deserialize)] struct R { kind: Kind, slug: String, updated_at: i64 }
-    let list: Vec<R> = q!(c, "SELECT kind, slug, updated_at FROM projects WHERE status = 'published' ORDER BY updated_at DESC LIMIT 20000").all().await?;
-    let fixed: String = ["/", "/check", "/connect", "/rules", "/api"].into_iter().chain(KINDS.iter().map(|k| k.path())).map(|u| format!("<url><loc>{}{u}</loc></url>", c.base)).collect();
-    let rest: String = list.iter().map(|p| format!("<url><loc>{}/{}/{}</loc><lastmod>{}</lastmod></url>", c.base, p.kind.id(), p.slug, iso(p.updated_at))).collect();
-    send(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">{fixed}{rest}</urlset>"), "application/xml", 200, &[])
+    #[derive(Deserialize)] struct P { kind: Kind, slug: String, updated_at: i64 }
+    #[derive(Deserialize)] struct U { username: String, updated_at: i64 }
+    #[derive(Deserialize)] struct L { id: String, updated_at: i64 }
+    #[derive(Deserialize)] struct T { kind: Kind, value: String, updated_at: i64 }
+    let r = c.batch(vec![
+        q!(c, "SELECT kind, slug, updated_at FROM projects WHERE status = 'published' ORDER BY updated_at DESC LIMIT 30000"),
+        q!(c, "SELECT u.username, max(p.updated_at) AS updated_at FROM users u JOIN projects p ON p.owner_id = u.id AND p.status = 'published' WHERE u.banned = 0 GROUP BY u.id ORDER BY updated_at DESC LIMIT 10000"),
+        q!(c, "SELECT c.id, c.updated_at FROM collections c WHERE c.public = 1 AND EXISTS (SELECT 1 FROM collection_items i JOIN projects p ON p.id = i.project_id AND p.status = 'published' WHERE i.collection_id = c.id) LIMIT 5000"),
+        q!(c, "SELECT p.kind, t.kind || ':' || t.value AS value, max(p.updated_at) AS updated_at FROM project_tags t JOIN projects p ON p.id = t.project_id AND p.status = 'published' WHERE t.kind IN ('category', 'loader') GROUP BY p.kind, t.kind, t.value"),
+    ]).await?;
+    let (projects, people, lists, tags): (Vec<P>, Vec<U>, Vec<L>, Vec<T>) = (r[0].results()?, r[1].results()?, r[2].results()?, r[3].results()?);
+    let url = |loc: &str, when: Option<i64>, pri: &str| format!("<url><loc>{}{}</loc>{}<priority>{pri}</priority></url>", c.base, loc.replace('&', "&amp;"), when.map(|t| format!("<lastmod>{}</lastmod>", iso(t))).unwrap_or_default());
+    let newest = |k: Kind| projects.iter().filter(|p| p.kind == k).map(|p| p.updated_at).max();
+    let mut out = String::new();
+    out += &url("/", projects.first().map(|p| p.updated_at), "1.0");
+    for k in KINDS { out += &url(k.path(), newest(k), "0.9") }
+    for t in &tags {
+        let (what, id) = t.value.split_once(':').unwrap_or(("", ""));
+        let ok = if what == "category" { t.kind.category(id).is_some() } else { t.kind.loaders().contains(&id) };
+        if ok { out += &url(&format!("{}?{}={}", t.kind.path(), if what == "category" { "c" } else { "l" }, enc(id)), Some(t.updated_at), "0.7") }
+    }
+    for p in &projects { out += &url(&format!("/{}/{}", p.kind.id(), p.slug), Some(p.updated_at), "0.8") }
+    for u in &people { out += &url(&format!("/user/{}", enc(&u.username)), Some(u.updated_at), "0.5") }
+    for l in &lists { out += &url(&format!("/list/{}", l.id), Some(l.updated_at), "0.4") }
+    for x in ["/check", "/connect", "/api", "/rules", "/privacy"] { out += &url(x, None, "0.5") }
+    send(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">{out}</urlset>"), "application/xml", 200, &[("Cache-Control", "public, max-age=3600")])
+}
+
+const HOME_ABOUT: &str = "Free Minecraft plugins, mods, modpacks, resource packs, datapacks and shaders. Search by version and loader, check your server for updates, and see where AI was used.";
+
+/// Home, then each step to this page, for search results that show where a page sits.
+fn crumbs(trail: &[(&str, String)]) -> serde_json::Value {
+    json!({ "@type": "BreadcrumbList", "itemListElement": trail.iter().enumerate().map(|(n, (name, url))| json!({ "@type": "ListItem", "position": n + 1, "name": name, "item": url })).collect::<Vec<_>>() })
+}
+/// A project's title, description and canonical address. The title says what it is and what it runs on, because that's what people search for.
+fn seo(p: &Project, version: Option<&Version>, t: &Tags, known: &[String], tab: project::Tab) -> (String, String, String) {
+    let kind = p.kind.one().to_lowercase();
+    let newest = compact(&t.game, known).into_iter().next().map(|g| g.split('–').next_back().unwrap_or(&g).to_string());
+    let on: Vec<String> = t.loader.iter().take(1).map(|l| loader(l).to_string()).chain(newest).collect();
+    let mut title = match version { Some(v) => format!("{} {}", p.title, v.number), None if on.is_empty() => format!("{}: Minecraft {kind}", p.title), None => format!("{}: Minecraft {kind} for {}", p.title, on.join(" ")) };
+    if title.chars().count() > 62 && version.is_none() { title = format!("{}: Minecraft {kind}", p.title) }
+    let works = fetch_core::views::ui::works_text(&t.loader, &t.game, known, 3);
+    let mut about = p.summary.trim().to_string();
+    if !about.ends_with(['.', '!', '?']) && !about.is_empty() { about.push('.') }
+    if let Some(v) = version { about = format!("{} {} for Minecraft. {about}", p.title, v.number) }
+    if about.chars().count() < 120 && !works.is_empty() { about = format!("{about} A free Minecraft {kind} for {works}.").trim().to_string() }
+    let path = match (tab, version) { (project::Tab::One, Some(v)) => format!("{}/version/{}", p.url(), v.id), _ => p.url() };
+    (title, about, path)
 }
 
 // ---------------------------------------------------------------- pages
@@ -302,7 +345,26 @@ async fn people(cx: &mut Cx, seg: &[&str]) -> Res<Response> {
             s.typed = kind.is_none() && s.kind.is_some();
             let (hits, known) = (search(&c, &s, true).await?, games(&c).await?);
             let t = tags(&c, &hits.list).await?;
-            page(cx, 200, Meta { title: kind.map_or("Search", |k| k.many()), about: kind.map_or("", |k| k.about()), current: kind.map_or("", |k| k.id()), path: if cx.raw_query.is_empty() { &cx.path } else { "" }, hidden: !cx.raw_query.is_empty(), ..Default::default() }, pages::discover(&s, &hits, &t, &known, cx.cookie("view") != "list"))
+            // The plain page of a kind, and the page of one category or loader, are for search engines. Any other filter or a search isn't.
+            let f = pages::focus(&s);
+            let plain = cx.raw_query.is_empty() && kind.is_some();
+            let (title, about, path) = match (&f, kind) {
+                (Some(f), _) => (f.title.clone(), f.about.clone(), f.path.clone()),
+                (None, Some(k)) if plain => (format!("Minecraft {}", k.many().to_lowercase()), format!("Free Minecraft {}. {}", k.many().to_lowercase(), k.about()), cx.path.clone()),
+                (None, Some(k)) => (k.many().to_string(), k.about().to_string(), String::new()),
+                (None, None) => ("Search".into(), String::new(), String::new()),
+            };
+            let data = (!path.is_empty()).then(|| {
+                let k = kind.unwrap_or(Kind::Plugin);
+                let mut trail = vec![("Fetch", format!("{}/", c.base)), (k.many(), format!("{}{}", c.base, k.path()))];
+                if let Some(f) = &f { trail.push((&f.heading, format!("{}{}", c.base, f.path))) }
+                json!({ "@context": "https://schema.org", "@graph": [
+                    { "@type": "CollectionPage", "name": f.as_ref().map_or(k.many(), |f| &f.heading), "description": about, "url": format!("{}{}", c.base, path), "isPartOf": { "@id": format!("{}/#site", c.base) },
+                      "mainEntity": { "@type": "ItemList", "numberOfItems": hits.total, "itemListElement": hits.list.iter().take(20).enumerate().map(|(n, p)| json!({ "@type": "ListItem", "position": n + 1, "url": format!("{}{}", c.base, p.url()), "name": p.title })).collect::<Vec<_>>() } },
+                    crumbs(&trail),
+                ] }).to_string()
+            });
+            page(cx, 200, Meta { title: &title, about: &about, current: kind.map_or("", |k| k.id()), path: &path, hidden: hits.total == 0, data, ..Default::default() }, pages::discover(&s, &hits, &t, &known, cx.cookie("view") != "list"))
         }).await,
         [k, slug, rest @ ..] if Kind::parse(k).is_some() => apart(show_project(cx, k, slug, rest)).await,
         ["user", name] => apart(async {
@@ -312,13 +374,22 @@ async fn people(cx: &mut Cx, seg: &[&str]) -> Res<Response> {
             let me = u.is_some_and(|u| u.id == w.id || people.iter().any(|m| m.user_id == u.id && m.accepted == 1));
             let list = projects_of(&c, &w.id, false).await?;
             let (t, lists, known) = (tags(&c, &list).await?, lists_query(&c, &w.id, me, "")?.all().await?, games(&c).await?);
-            page(cx, 200, Meta { title: &w.username, path: &cx.path, about: &w.bio, ..Default::default() }, pages::user_page(&w, &list, &lists, &t, &known, &people, &groups, me))
+            let public: Vec<&Project> = list.iter().filter(|p| p.public()).collect();
+            let about = if !w.bio.is_empty() { cut(&w.bio, 300).to_string() } else if public.is_empty() { format!("{} on Fetch.", w.username) } else {
+                format!("Minecraft projects by {}: {}{}.", w.username, public.iter().take(5).map(|p| p.title.as_str()).collect::<Vec<_>>().join(", "), if public.len() > 5 { format!(" and {} more", public.len() - 5) } else { String::new() })
+            };
+            let data = json!({ "@context": "https://schema.org", "@type": "ProfilePage", "url": format!("{}{}", c.base, cx.path), "mainEntity": {
+                "@type": if w.org == 1 { "Organization" } else { "Person" }, "name": w.username, "url": format!("{}{}", c.base, cx.path), "description": about,
+                "image": w.avatar_key.as_ref().map(|k| format!("{}/{k}", c.base)), "interactionStatistic": { "@type": "InteractionCounter", "interactionType": "https://schema.org/WriteAction", "userInteractionCount": public.len() } } }).to_string();
+            // Someone with nothing public yet isn't worth a search result.
+            page(cx, 200, Meta { title: &format!("{}: Minecraft projects", w.username), path: &cx.path, about: &about, hidden: public.is_empty(), og: "profile", image: w.avatar_key.as_ref().map(|k| format!("/{k}")), data: Some(data), ..Default::default() }, pages::user_page(&w, &list, &lists, &t, &known, &people, &groups, me))
         }).await,
         ["list", id] => apart(async {
             let l = get_list(&c, id, u).await?;
             let list = list_projects(&c, &l.id).await?;
             let (t, known) = (tags(&c, &list).await?, games(&c).await?);
-            page(cx, 200, Meta { title: &l.name, about: &l.about, path: &cx.path, hidden: l.public == 0, ..Default::default() }, pages::list_page(&l, &list, &t, &known, u.is_some_and(|u| u.id == l.owner_id)))
+            let about = if l.about.is_empty() { format!("A list of {} Minecraft projects by {}.", list.len(), l.owner) } else { l.about.clone() };
+            page(cx, 200, Meta { title: &l.name, about: &about, path: &cx.path, hidden: l.public == 0 || list.is_empty(), ..Default::default() }, pages::list_page(&l, &list, &t, &known, u.is_some_and(|u| u.id == l.owner_id)))
         }).await,
         ["check"] => page(cx, 200, Meta { title: "What's outdated on your server?", about: "Drop your Minecraft server's plugins or mods folder and see which files have a newer version. The files never leave your computer.", path: "/check", asks: "https://api.modrinth.com", ..Default::default() }, teams::check_page(&games(&c).await?)),
         ["org", name] => apart(async {
@@ -431,7 +502,12 @@ async fn home(cx: &Cx) -> Res<Response> {
     let r = c.batch(vec![tags_query(c, &ids)?, versions_query(c, lead.map_or("", |p| &p.id), false)?]).await?;
     let v: Vec<Version> = r[1].results()?;
     let fresh: Vec<Project> = new.iter().filter(|p| lead.is_none_or(|l| l.id != p.id)).take(6).cloned().collect();
-    page(cx, 200, Meta { title: "Fetch", path: "/", home: true, ..Default::default() }, pages::home(pages::Home { lead, download: v.iter().find(|v| v.channel == "release" && v.file_id.is_some()).or(v.iter().find(|v| v.file_id.is_some())), fresh: &fresh, chest: &chest, popular: top.get(1..).unwrap_or(&[]), trending: &trending, tags: &tag_map(r[0].results()?), known: &known, counts: &n, signed_in: cx.user.is_some(), base: &c.base }))
+    let data = json!({ "@context": "https://schema.org", "@graph": [
+        { "@type": "WebSite", "@id": format!("{}/#site", c.base), "url": format!("{}/", c.base), "name": "Fetch", "description": HOME_ABOUT, "inLanguage": "en", "publisher": { "@id": format!("{}/#org", c.base) },
+          "potentialAction": { "@type": "SearchAction", "target": { "@type": "EntryPoint", "urlTemplate": format!("{}/search?q={{search_term_string}}", c.base) }, "query-input": "required name=search_term_string" } },
+        { "@type": "Organization", "@id": format!("{}/#org", c.base), "name": "Fetch", "url": format!("{}/", c.base), "logo": format!("{}/favicon.svg", c.base), "sameAs": ["https://github.com/rexsystems/fetch"], "parentOrganization": { "@type": "Organization", "name": "RexSystems", "url": "https://rexsystems.me" } },
+    ] }).to_string();
+    page(cx, 200, Meta { title: "Fetch", path: "/", home: true, about: HOME_ABOUT, data: Some(data), ..Default::default() }, pages::home(pages::Home { lead, download: v.iter().find(|v| v.channel == "release" && v.file_id.is_some()).or(v.iter().find(|v| v.file_id.is_some())), fresh: &fresh, chest: &chest, popular: top.get(1..).unwrap_or(&[]), trending: &trending, tags: &tag_map(r[0].results()?), known: &known, counts: &n, signed_in: cx.user.is_some(), base: &c.base }))
 }
 
 async fn show_project(cx: &Cx, kind: &str, slug: &str, rest: &[&str]) -> Res<Response> {
@@ -460,10 +536,26 @@ async fn show_project(cx: &Cx, kind: &str, slug: &str, rest: &[&str]) -> Res<Res
     let needs: Vec<Need> = if names.is_empty() { vec![] } else { q!(c, "SELECT title, slug, kind FROM projects WHERE status = 'published' AND slug IN (SELECT value FROM json_each(?))", serde_json::to_string(&names)?).all().await? };
     let html: Vec<(String, String)> = match tab { Tab::Changes => list.iter().take(30).map(|v| (v.id.clone(), markdown::render(&v.changelog))).collect(), Tab::One => version.iter().map(|v| (v.id.clone(), markdown::render(&v.changelog))).collect(), _ => vec![] };
     let known = games(c).await?;
-    let title = version.map_or(p.title.clone(), |v| format!("{} {}", p.title, v.number));
-    let data = p.public().then(|| json!({ "@context": "https://schema.org", "@type": "SoftwareApplication", "name": p.title, "description": p.summary, "applicationCategory": "GameApplication", "operatingSystem": "Minecraft", "url": format!("{}{}", c.base, p.url()), "author": { "@type": if p.owner_org == 1 { "Organization" } else { "Person" }, "name": p.owner }, "offers": { "@type": "Offer", "price": 0, "priceCurrency": "USD" }, "dateModified": iso(p.updated_at) }).to_string());
-    page(cx, 200, Meta { title: &title, about: &p.summary, path: &p.url(), image: p.icon_key.as_ref().map(|k| format!("/{k}")), hidden: !p.public(), current: p.kind.id(), feed: Some(format!("{}/feed.xml", p.url())), data, ..Default::default() }, project::page(project::Page {
-        p: &p, versions: &list, shots: &shots, tags: &tag_map(r[2].results()?).remove(&p.id).unwrap_or_default(), known: &known, user: u, following: r[5].results::<N>()?.first().is_some_and(|n| n.n > 0), tab, version, lists: &r[4].results::<Collection>()?, more: &r[6].results::<Project>()?, alike: &r[7].results::<Project>()?, members: &r[3].results::<Member>()?, needs: &needs, notes: &html, parts: &parts,
+    let tags = tag_map(r[2].results()?).remove(&p.id).unwrap_or_default();
+    let (title, about, path) = seo(&p, version, &tags, &known, tab);
+    let latest = list.iter().find(|v| v.public());
+    let data = p.public().then(|| {
+        let at = format!("{}{}", c.base, p.url());
+        let mut trail = vec![("Fetch", format!("{}/", c.base)), (p.kind.many(), format!("{}{}", c.base, p.kind.path())), (p.title.as_str(), at.clone())];
+        if let Some(v) = version { trail.push((&v.number, format!("{}{}", c.base, path))) }
+        let mut app = json!({ "@type": "SoftwareApplication", "@id": format!("{at}#project"), "name": p.title, "description": p.summary, "url": at, "applicationCategory": "GameApplication", "applicationSubCategory": format!("Minecraft {}", p.kind.one().to_lowercase()),
+            "operatingSystem": "Minecraft", "author": { "@type": if p.owner_org == 1 { "Organization" } else { "Person" }, "name": p.owner, "url": format!("{}/user/{}", c.base, p.owner) },
+            "offers": { "@type": "Offer", "price": 0, "priceCurrency": "USD" }, "dateModified": iso(p.updated_at), "keywords": tags.category.iter().filter_map(|x| p.kind.category(x)).chain(tags.loader.iter().map(|l| loader(l))).collect::<Vec<_>>().join(", "),
+            "interactionStatistic": { "@type": "InteractionCounter", "interactionType": "https://schema.org/DownloadAction", "userInteractionCount": p.downloads }, "isAccessibleForFree": true });
+        if let Some(t) = p.published_at { app["datePublished"] = json!(iso(t)) }
+        if let Some(k) = &p.icon_key { app["image"] = json!(format!("{}/{k}", c.base)) }
+        if !shots.is_empty() { app["screenshot"] = json!(shots.iter().take(6).map(|s| format!("{}/{}", c.base, s.r2_key)).collect::<Vec<_>>()) }
+        if let Some(v) = version.or(latest) { app["softwareVersion"] = json!(v.number); if !v.games().is_empty() { app["softwareRequirements"] = json!(format!("Minecraft {}", compact(&v.games(), &known).join(", "))) } }
+        if p.license != "ARR" && !p.license.is_empty() { app["license"] = json!(format!("https://spdx.org/licenses/{}.html", p.license)) }
+        json!({ "@context": "https://schema.org", "@graph": [app, crumbs(&trail)] }).to_string()
+    });
+    page(cx, 200, Meta { title: &title, about: &about, path: &path, image: p.icon_key.as_ref().map(|k| format!("/{k}")), hidden: !p.public(), current: p.kind.id(), feed: Some(format!("{}/feed.xml", p.url())), data, ..Default::default() }, project::page(project::Page {
+        p: &p, versions: &list, shots: &shots, tags: &tags, known: &known, user: u, following: r[5].results::<N>()?.first().is_some_and(|n| n.n > 0), tab, version, lists: &r[4].results::<Collection>()?, more: &r[6].results::<Project>()?, alike: &r[7].results::<Project>()?, members: &r[3].results::<Member>()?, needs: &needs, notes: &html, parts: &parts,
     }))
 }
 
