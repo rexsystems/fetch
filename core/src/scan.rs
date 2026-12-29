@@ -23,6 +23,8 @@ pub struct Detected {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub api: Option<String>,
     #[serde(default)] pub loaders: Vec<String>,
     #[serde(default)] pub depends: Vec<Dependency>,
+    /// What other files call it when they need it: the plugin's name, or the ids of the mods in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub names: Vec<String>,
     /// Where a mod says it has to be installed, when it says so.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub side: Option<String>,
     /// What a modpack is made of.
@@ -136,6 +138,32 @@ fn yaml_list(yml: &str, key: &str) -> Vec<String> {
     items.into_iter().map(|x| x.split('#').next().unwrap_or("").trim().trim_matches(['"', '\'']).to_string())
         .filter(|x| (1..=40).contains(&x.len()) && x.chars().all(|c| c.is_ascii_alphanumeric() || "_ .-".contains(c))).take(20).collect()
 }
+/// Reads the "dependencies" of a paper-plugin.yml: names under "server" and "bootstrap", required unless they say otherwise.
+fn paper_deps(yml: &str) -> Vec<Dependency> {
+    let mut out: Vec<Dependency> = vec![];
+    let mut above: Vec<usize> = vec![];
+    let lines = yml.lines().skip_while(|l| l.split('#').next().unwrap_or("").trim_end() != "dependencies:").skip(1).filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).take_while(|l| l.starts_with([' ', '\t']));
+    for l in lines {
+        let deep = l.len() - l.trim_start().len();
+        while above.last().is_some_and(|d| *d >= deep) { above.pop(); }
+        above.push(deep);
+        let Some((key, value)) = l.trim().split_once(':') else { continue };
+        let no = |v: &str| v.split(['#', ',', '}']).next().unwrap_or("").trim() == "false";
+        match above.len() {
+            2 => {
+                let name = key.trim().trim_matches(['"', '\'']).to_string();
+                let required = !value.split_once("required:").is_some_and(|r| no(r.1));
+                if (1..=40).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || "_ .-".contains(c)) && out.len() < 40 { out.push(Dependency { name, required }) }
+            }
+            3 if key == "required" && no(value) => if let Some(d) = out.last_mut() { d.required = false },
+            _ => {}
+        }
+    }
+    // Both lists can have the same plugin.
+    let mut one: Vec<Dependency> = vec![];
+    for d in out { match one.iter_mut().find(|x| x.name == d.name) { Some(x) => x.required |= d.required, None => one.push(d) } }
+    one
+}
 fn deps(names: Vec<String>, required: bool) -> impl Iterator<Item = Dependency> { names.into_iter().map(move |name| Dependency { name, required }) }
 
 async fn read_plugin<S: Source + ?Sized>(src: &S, entries: &[Entry], f: &mut Found, d: &mut Detected) -> Res<()> {
@@ -144,11 +172,14 @@ async fn read_plugin<S: Source + ?Sized>(src: &S, entries: &[Entry], f: &mut Fou
     for e in [paper, bukkit, bungee].into_iter().flatten() {
         let yml = text(zip::read(src, e, 512 << 10).await?);
         let own = |k| yaml(&yml, k).map(str::to_string);
+        d.names.extend(own("name"));
         d.name = d.name.take().or_else(|| own("name"));
         d.version = d.version.take().or_else(|| own("version").filter(|v| !v.contains('$')));
         d.description = d.description.take().or_else(|| own("description"));
         d.api = d.api.take().or_else(|| own("api-version").filter(|v| is_mc(v)));
         if d.depends.is_empty() { d.depends = deps(yaml_list(&yml, "depend"), true).chain(deps(yaml_list(&yml, "softdepend"), false)).collect() }
+        // Paper's own file and BungeeCord's write them differently.
+        if d.depends.is_empty() { d.depends = match e.name.as_str() { "paper-plugin.yml" => paper_deps(&yml), "bungee.yml" => deps(yaml_list(&yml, "depends"), true).chain(deps(yaml_list(&yml, "softDepends"), false)).collect(), _ => vec![] } }
         folia |= yaml(&yml, "folia-supported") == Some("true");
     }
     if let Some(e) = velocity {
@@ -157,6 +188,8 @@ async fn read_plugin<S: Source + ?Sized>(src: &S, entries: &[Entry], f: &mut Fou
                 let get = |k: &str| j[k].as_str().map(str::to_string);
                 d.name = d.name.take().or_else(|| get("name")).or_else(|| get("id"));
                 d.version = d.version.take().or_else(|| get("version"));
+                d.names.extend(get("id"));
+                if d.depends.is_empty() { d.depends = j["dependencies"].as_array().into_iter().flatten().filter_map(|x| Some(Dependency { name: x["id"].as_str()?.to_string(), required: x["optional"] != true })).take(40).collect() }
             }
             Err(_) => f.add(Level::Info, "velocity-plugin.json isn't valid JSON", None),
         }
@@ -167,8 +200,23 @@ async fn read_plugin<S: Source + ?Sized>(src: &S, entries: &[Entry], f: &mut Fou
     add(bukkit.is_some(), &["paper", "spigot", "purpur"]);
     add(bukkit.is_none() && paper.is_some(), &["paper", "purpur"]);
     add(bungee.is_some(), &["bungeecord"]);
+    tidy(&mut d.names);
     if d.loaders.is_empty() { f.add(Level::Block, "Not a plugin: there is no plugin.yml, paper-plugin.yml, bungee.yml or velocity-plugin.json at the top level", None) }
     Ok(())
+}
+
+/// Names once each, whatever their case, without the ones a build forgot to fill in.
+fn tidy(names: &mut Vec<String>) {
+    let mut seen: Vec<String> = vec![];
+    names.retain(|n| { let l = n.to_ascii_lowercase(); let ok = !n.contains('$') && (1..=64).contains(&n.len()) && !seen.contains(&l); if ok { seen.push(l) } ok });
+    names.truncate(20);
+}
+/// Only what the author's own files say, without a look at the code. For files that were checked before.
+pub async fn describe<S: Source + ?Sized>(kind: Kind, src: &S) -> Res<Detected> {
+    let entries = zip::list(src).await?;
+    let (mut f, mut d) = (Found { list: vec![] }, Detected::default());
+    match kind { Kind::Plugin => read_plugin(src, &entries, &mut f, &mut d).await?, Kind::Mod => read_mod(src, &entries, &mut f, &mut d).await?, _ => {} }
+    Ok(d)
 }
 
 async fn read_mod<S: Source + ?Sized>(src: &S, entries: &[Entry], f: &mut Found, d: &mut Detected) -> Res<()> {
@@ -178,6 +226,7 @@ async fn read_mod<S: Source + ?Sized>(src: &S, entries: &[Entry], f: &mut Found,
             Ok(j) => {
                 let get = |k: &str| j[k].as_str().filter(|v| !v.contains('$')).map(str::to_string);
                 (d.name, d.version, d.description) = (get("name").or_else(|| get("id")), get("version"), get("description"));
+                d.names.extend(get("id"));
                 d.api = first_mc(&j["depends"]["minecraft"].to_string());
                 // "*" is what the template comes with, so it says nothing.
                 d.side = j["environment"].as_str().filter(|e| matches!(*e, "client" | "server")).map(str::to_string);
@@ -197,6 +246,7 @@ async fn read_mod<S: Source + ?Sized>(src: &S, entries: &[Entry], f: &mut Found,
         let value = |block: &str, k: &str| block.lines().find_map(|l| l.trim().strip_prefix(k)?.trim_start().strip_prefix('=')).and_then(|v| v.trim().trim_matches(['"', '\'']).split(['"', '\'']).next().map(str::to_string)).filter(|v| !v.contains('$') && !v.is_empty());
         d.name = d.name.take().or_else(|| value(&toml, "displayName")).or_else(|| value(&toml, "modId"));
         d.version = d.version.take().or_else(|| value(&toml, "version"));
+        d.names.extend(toml.split("[[mods]]").skip(1).filter_map(|b| value(b.split("[[").next()?, "modId")));
         if d.side.is_none() {
             let sides: Vec<String> = toml.split("[[dependencies").skip(1).filter_map(|b| value(b, "side")).collect();
             if value(&toml, "clientSideOnly").as_deref() == Some("true") || (!sides.is_empty() && sides.iter().all(|s| s.eq_ignore_ascii_case("client"))) { d.side = Some("client".into()) }
@@ -211,6 +261,7 @@ async fn read_mod<S: Source + ?Sized>(src: &S, entries: &[Entry], f: &mut Found,
             }
         }
     }
+    tidy(&mut d.names);
     if d.loaders.is_empty() { f.add(Level::Block, "Not a mod: there is no fabric.mod.json, quilt.mod.json, mods.toml or neoforge.mods.toml", None) }
     Ok(())
 }

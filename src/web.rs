@@ -2,8 +2,9 @@
 use crate::auth::*;
 use crate::core::*;
 use crate::projects::*;
-use crate::{admin, api, auto, logins, mail, oauth, orgs, q, remote};
+use crate::{admin, api, auto, depends, logins, mail, oauth, orgs, q, remote};
 use fetch_core::catalog::*;
+use fetch_core::depends::{Pick, needed, typed};
 use fetch_core::model::*;
 use fetch_core::util::*;
 use fetch_core::views::account::{self, Auth};
@@ -74,7 +75,7 @@ fn go(to: impl AsRef<str>, status: u16) -> Res<Response> { let h = Headers::new(
 fn done(to: String) -> Res<Response> { go(to, 303) }
 fn notice(m: &str) -> &'static str {
     match m {
-        "saved" => "Saved.", "created" => "Draft created. Add a version and a description next.", "published" => "Published. It's public now.", "review" => "Sent for review. A moderator will look at it.", "withdrawn" => "It's private again.", "deleted" => "Deleted.",
+        "saved" => "Saved.", "reading" => "On it. The files are read over the next few minutes.", "created" => "Draft created. Add a version and a description next.", "published" => "Published. It's public now.", "review" => "Sent for review. A moderator will look at it.", "withdrawn" => "It's private again.", "deleted" => "Deleted.",
         "reported" => "Thanks. A moderator will read your report.", "imported" => "Imported as a draft.", "linked" => "Your Modrinth account is linked.", "done" => "Done.", "discarded" => "Suggestions discarded.", "revoked" => "Disconnected.", "password" => "Password changed.", "listed" => "Your lists are saved.",
         "queued" => "On it. This takes a few seconds.", "invited" => "Invited. They'll see it in their notifications.", "joined" => "You're on the project now.", "left" => "Done. They're off the project.", "totp" => "Two-step login is on.", "nototp" => "Two-step login is off.", "handed" => "Handed over.", "formed" => "Your organization is ready. Invite someone, or move projects into it.", "inorg" => "You're in. Its projects are on this page now.", "synced" => "Saved. We look at GitHub within the hour.", "hooked" => "Connected. There's a test message in your channel.", "moved" => "Moved.", "sent" => "Sent.", "connected" => "Connected. You can log in with it now.", "mailsent" => "Sent. Press the link in that email within a day.", "mailok" => "Your email is confirmed.", "mailoff" => "Your address is removed.", "newpass" => "Your new password is saved. Log in with it.", _ => "",
     }
@@ -458,8 +459,8 @@ async fn people(cx: &mut Cx, seg: &[&str]) -> Res<Response> {
             let t = tag_map(r[2].results()?).remove(&p.id).unwrap_or_default();
             page(cx, 200, Meta { title: &format!("Edit {}", p.title), ..Default::default() }, manage::manage(manage::Manage { p: &p, versions: &r[0].results::<Version>()?, shots: &r[1].results::<Shot>()?, tags: &t, days: &fill_days(r[3].results()?), members: &r[4].results::<Member>()?, auto: &own, messages: &in_order(r[6].results()?), user: me, base: &c.base }))
         }).await,
-        ["manage", id, "versions", "new"] => apart(async { let p = own_project(&c, id, cx.me()?).await?; page(cx, 200, Meta { title: "New version", ..Default::default() }, manage::version_form(&p, None, &games(&c).await?)) }).await,
-        ["manage", id, "versions", vid] => apart(async { let (p, v) = in_project(cx, id, vid).await?; page(cx, 200, Meta { title: &format!("{} {}", p.title, v.number), ..Default::default() }, manage::version_form(&p, Some(&v), &games(&c).await?)) }).await,
+        ["manage", id, "versions", "new"] => apart(async { let p = own_project(&c, id, cx.me()?).await?; page(cx, 200, Meta { title: "New version", ..Default::default() }, manage::version_form(&p, None, &games(&c).await?, &c.base)) }).await,
+        ["manage", id, "versions", vid] => apart(async { let (p, v) = in_project(cx, id, vid).await?; page(cx, 200, Meta { title: &format!("{} {}", p.title, v.number), ..Default::default() }, manage::version_form(&p, Some(&v), &games(&c).await?, &c.base)) }).await,
 
         ["moderation"] => go("/admin/review", 302),
         ["admin", rest @ ..] => apart(async {
@@ -860,6 +861,24 @@ async fn post(cx: &mut Cx, seg: &[&str], f: &Params) -> Res<Response> {
             if cx.wants_json() { api::json(200, &json!({ "url": url })) } else { done(url) }
         }).await,
         ["manage", id, "versions", vid] => apart(async { let (p, v) = in_project(cx, id, vid).await?; update_version(&c, &p, &v, version_form(f), Via::Web).await?; done(format!("/manage/{}/versions/{}?m=saved", p.id, v.id)) }).await,
+        ["manage", id, "versions", vid, "depends"] => apart(async {
+            let (p, v) = in_project(cx, id, vid).await?;
+            let mut list = vec![];
+            for (n, d) in needed(&v).iter().enumerate() {
+                if f.get(&format!("name-{n}")) != d.name { return stop(409, "The file changed while you were here. Reload the page and try again.") }
+                let link = f.get(&format!("link-{n}")).trim();
+                // A new link says enough, also when the choice next to it was left alone.
+                match match f.get(&format!("pick-{n}")) { "auto" if !link.is_empty() && link != d.link(&c.base) => "link", x => x } {
+                    "link" if link.is_empty() => return stop(400, format!("Paste the link to {}, or let us find it by name.", d.name)),
+                    "link" => list.push(typed(&d.name, link, &c.base)),
+                    "none" => list.push(Pick { name: d.name.clone(), ..Default::default() }),
+                    _ if d.manual => list.push(Pick { name: d.name.clone(), automatic: true, ..Default::default() }),
+                    _ => {}
+                }
+            }
+            if !list.is_empty() { depends::pick(&c, &p, &v, list).await? }
+            done(format!("/manage/{}/versions/{}?m=saved#depends", p.id, v.id))
+        }).await,
         ["manage", id, "versions", vid, "publish"] => apart(async { let (p, v) = in_project(cx, id, vid).await?; let r = submit_version(&c, u, &p, &v).await?; at(&p, r) }).await,
         ["manage", id, "versions", vid, "delete"] => apart(async { let (p, v) = in_project(cx, id, vid).await?; delete_version(&c, &p, &v).await?; at(&p, "deleted") }).await,
 

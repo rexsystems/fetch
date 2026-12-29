@@ -77,7 +77,7 @@ fn said(a: &Audit) -> Markup {
         "approve" => "approved", "reject" => "asked for changes on", "takedown" => "took down", "report.handle" => "handled a report on", "report.reopen" => "reopened a report on",
         "user.trust" => "started trusting", "user.untrust" => "stopped trusting", "user.role" => "changed the role of", "user.suspend" => "suspended", "user.unsuspend" => "lifted the suspension of",
         "user.logout" => "signed out", "user.session" => "ended a session of", "user.keys" => "revoked every API key of", "user.key" => "revoked an API key of", "user.apps" => "disconnected the apps of",
-        "user.totp" => "turned off two-step login for", "user.delete" => "deleted the account", "user.note" => "wrote a note on", "site.settings" => "changed the site settings", _ => "changed",
+        "user.totp" => "turned off two-step login for", "user.delete" => "deleted the account", "user.note" => "wrote a note on", "site.settings" => "changed the site settings", "site.names" => "had every file read again for its names", _ => "changed",
     };
     html! { p { b { (a.actor) } " " (verb) " " @if a.target_kind != "site" { (target()) } @if !a.note.is_empty() { span.muted { ": " (a.note) } } } }
 }
@@ -338,7 +338,7 @@ pub fn log(list: &[Audit], page: i64, pages: i64, what: &str) -> Markup {
 
 // ---------------------------------------------------------------- site
 
-pub struct Site<'a> { pub signups: bool, pub banner: &'a str, pub banner_tone: &'a str, pub setup: &'a [(&'a str, bool, &'a str)], pub staff: &'a [Person], pub tables: &'a [(&'a str, i64)] }
+pub struct Site<'a> { pub signups: bool, pub banner: &'a str, pub banner_tone: &'a str, pub setup: &'a [(&'a str, bool, &'a str)], pub staff: &'a [Person], pub tables: &'a [(&'a str, i64)], pub names: &'a NamesRead }
 
 #[inline(never)]
 pub fn site(s: Site) -> Markup {
@@ -355,6 +355,10 @@ pub fn site(s: Site) -> Markup {
         }
         div.admin-two {
             section.admin-card { div.head-row { h2 { "Staff" } a href="/admin/members?role=staff" { "In the member list" } } (people_list(s.staff)) }
+            section.admin-card id="names" { h2 { "Dependencies" }
+                p { "A dependency points to a project by the name in that project's file. Files from before Fetch kept those names have to be read once. It's safe to do it again." }
+                p.muted { (thousands(s.names.read)) " of " (plural(s.names.files, "file")) " read." @if s.names.busy == 1 { " The rest follow within a few minutes." } }
+                form method="post" action="/admin/names" { button.btn type="submit" { "Read all files again" } } }
             section.admin-card { h2 { "Database" } dl.facts-list { @for (t, n) in s.tables { div { dt { (t) } dd { (thousands(*n)) } } } } }
         }
     }

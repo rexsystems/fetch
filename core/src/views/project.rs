@@ -2,6 +2,7 @@
 use super::icons::{i, icon};
 use super::ui::*;
 use crate::catalog::*;
+use crate::depends::needed;
 use crate::model::*;
 use crate::scan::Part;
 use crate::util::*;
@@ -63,7 +64,7 @@ pub fn page(d: Page) -> Markup {
     let public: Vec<&Version> = d.versions.iter().filter(|v| v.public() && v.file_id.is_some()).collect();
     let latest = public.iter().find(|v| v.channel == "release").or(public.first()).copied();
     let shown = d.version.or(latest);
-    let depends = shown.map(|v| v.depends()).unwrap_or_default();
+    let depends = shown.map(needed).unwrap_or_default();
     let login = format!("/login?next={}", enc(&url));
     let slot = |to: String, on: bool, ic: &str, label: &str, n: usize| html! { a href=(to) aria-current=[on.then_some("page")] data-tab { (i(ic)) span { (label) } @if n > 0 { b { (n) } } } };
     // Many descriptions open by repeating the summary, which is already at the top of the page.
@@ -120,7 +121,7 @@ pub fn page(d: Page) -> Markup {
                     @if !d.tags.loader.is_empty() { p.tags { @for l in &d.tags.loader { a.tag.tag-line href={ (p.kind.path()) "?l=" (l) } { (loader(l)) } } } }
                     p.tags { @if d.tags.game.is_empty() { span.muted { "No public version yet" } } @for g in compact(&d.tags.game, d.known) { span.tag.tag-line { (g) } } }
                 }
-                @if !depends.is_empty() { section { h2 { "Needs" } ul.needs { @for x in &depends { li { @if let Some(n) = need(&x.name) { a href={ "/" (n.kind.id()) "/" (n.slug) } data-project { (x.name) } } @else { (x.name) } span { (if x.required { "Required" } else { "Optional" }) } } } } } }
+                @if !depends.is_empty() { section { h2 { "Needs" } ul.needs { @for x in &depends { li { @if let Some(to) = x.page() { a href=(to) data-project { (x.name) } } @else if let Some(e) = &x.external { a href=(e.url) rel="ugc nofollow noopener" { (x.name) } } @else if let Some(n) = need(&x.name).filter(|_| !x.manual) { a href={ "/" (n.kind.id()) "/" (n.slug) } data-project { (x.name) } } @else { (x.name) } span { (if x.required { "Required" } else { "Optional" }) } } } } } }
                 @if p.links().all().iter().any(|l| !l.3.is_empty()) { section { h2 { "Links" } ul.links { @for (_, ic, label, to) in p.links().all() { @if !to.is_empty() { li { a rel="ugc nofollow noopener" href=(to) { (i(ic)) (label) } } } } } } }
                 section { h2 { "Where AI helped" } p { @if p.ai_stated == 0 { "The author hasn't said yet." } @else if p.ai == "none" { "The author says no AI was used." } @else { (ai(&p.ai)) ". " (p.ai_note) } } }
                 section { h2 { "Details" } dl {

@@ -96,6 +96,7 @@ Three extras are off until their secrets are set on the Worker with `npx wrangle
 | `src/web.rs` | Every page and form |
 | `src/api.rs`, `src/mcp.rs`, `src/oauth.rs` | The API, the MCP server and its login |
 | `src/projects.rs`, `src/auth.rs` | Projects, versions, publishing and review. Accounts and Turnstile |
+| `core/src/depends.rs`, `src/depends.rs` | What a version needs and where to get it. Coming from before 0007_depends.sql? Press "Read all files again" once, in the admin settings |
 | `src/logins.rs`, `src/mail.rs` | Logging in with GitHub and Discord. Email |
 | `src/remote.rs` | The GitHub and Modrinth imports |
 | `web/` | The style and the script. The reasons behind the look are in [DESIGN.md](DESIGN.md) |

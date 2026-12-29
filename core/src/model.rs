@@ -77,6 +77,8 @@ pub struct Version {
     pub sha512: Option<String>, pub sha1: Option<String>, pub r2_key: Option<String>, pub scan: Option<String>, pub scan_report: Option<String>,
     /// How many things a modpack has in it.
     #[serde(default)] pub holds: i64,
+    /// Where its dependencies can be had, as depends::TARGETS answers it.
+    #[serde(default)] pub targets: String,
 }
 impl Version {
     pub fn loaders(&self) -> Vec<String> { json_list(&self.loaders) }
@@ -157,6 +159,8 @@ pub struct Overview {
     pub users: i64, pub users_week: i64, pub orgs: i64, pub staff: i64, pub banned: i64, pub two_step: i64, pub with_email: i64,
     pub projects: i64, pub public: i64, pub drafts: i64, pub rejected: i64, pub versions: i64, pub files: i64, pub bytes: i64, pub downloads: i64, pub downloads_week: i64, pub follows: i64, pub lists: i64,
 }
+/// How far the job that reads names out of older files is.
+#[derive(Debug, Clone, Default, Deserialize)] pub struct NamesRead { pub files: i64, pub read: i64, pub busy: i64 }
 /// The counts next to the sidebar's links: what waits on staff.
 #[derive(Debug, Clone, Default, Deserialize)] pub struct Waiting { pub queue: i64, pub asked: i64, pub reports: i64, pub flagged: i64, pub failed: i64 }
 

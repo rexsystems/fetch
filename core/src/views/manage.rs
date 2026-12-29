@@ -3,6 +3,7 @@ use super::icons::{i, icon};
 use super::pages;
 use super::ui::*;
 use crate::catalog::*;
+use crate::depends::needed;
 use crate::model::*;
 use crate::scan::Level;
 use crate::util::*;
@@ -163,7 +164,7 @@ fn game_picker(known: &[String], on: &[String]) -> Markup {
 }
 
 #[inline(never)]
-pub fn version_form(p: &Project, v: Option<&Version>, known: &[String]) -> Markup {
+pub fn version_form(p: &Project, v: Option<&Version>, known: &[String], base: &str) -> Markup {
     let at = format!("/manage/{}/versions", p.id);
     let games = v.map(|v| v.games()).unwrap_or_default();
     let loaders = v.map(|v| v.loaders()).unwrap_or_default();
@@ -185,10 +186,29 @@ pub fn version_form(p: &Project, v: Option<&Version>, known: &[String]) -> Marku
         @if let Some(v) = v {
             section { h2 { "File" } @if v.file_id.is_some() { div.filebox { (i("file")) div { strong { (v.file_name.as_deref().unwrap_or("")) } p { (size(v.file_size.unwrap_or(0))) } } a.btn href=(v.dl()) download data-dl { "Download" } } } @else { p.muted { "No file yet." } }
                 (findings(v)) @if open { div.drop data-upload={ (at) "/" (v.id) "/file" } data-accept=(ext) { (i("file")) span { @if v.file_id.is_some() { "Replace the file" } @else { "Choose a " (ext) " file" } } } } }
+            (needs(v, &format!("{at}/{}/depends", v.id), base))
             @if open && p.public() && v.file_id.is_some() && !v.blocked() { form method="post" action={ (at) "/" (v.id) "/publish" } { button.btn.primary type="submit" { "Publish version" } } }
             section.danger { h2 { "Remove" } form method="post" action={ (at) "/" (v.id) "/delete" } data-confirm={ "Delete version " (v.number) "? This can't be undone." } { button.btn.bad type="submit" { "Delete version" } } }
         }
     } }
+}
+
+/// Where each thing in the file's list of dependencies can be had. Found by name when it's here, and set by hand when it isn't.
+#[inline(never)]
+fn needs(v: &Version, to: &str, base: &str) -> Markup {
+    let list = needed(v);
+    html! { @if !list.is_empty() { section id="depends" { h2 { "What it needs" }
+        p { "The file asks for these. Say where to get the ones we can't find, so people and server panels know. Your choice counts for every version of this project." }
+        form.stack method="post" action=(to) { @for (n, d) in list.iter().enumerate() {
+            @let link = d.link(base);
+            @let on = if !d.manual { "auto" } else if link.is_empty() { "none" } else { "link" };
+            fieldset.field { legend { (d.name) " " span.tag { (if d.required { "Required" } else { "Optional" }) } }
+                p.hint { @if d.own { "That's this project itself." } @else if let Some(to) = d.page() { (if d.manual { "You picked " } else { "Found by its name: " }) a href=(to) { (d.slug.as_deref().unwrap_or("")) } } @else if d.manual && link.is_empty() { "You said it points nowhere." } @else if d.external.is_some() { "You linked to it." } @else { "No single project on Fetch has this name." } }
+                input type="hidden" name={ "name-" (n) } value=(d.name);
+                div.two { (select(&format!("pick-{n}"), &format!("pick-{n}"), [("auto", "Find it by name"), ("link", "Use my link"), ("none", "Point nowhere")], on))
+                    input name={ "link-" (n) } aria-label={ "Link to " (d.name) } value=(link) maxlength="300" placeholder="A project here, or https://" autocomplete="off" autocapitalize="none" spellcheck="false"; } }
+        } button.btn type="submit" { "Save links" } }
+    } } }
 }
 
 #[inline(never)]

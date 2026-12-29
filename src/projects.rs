@@ -4,6 +4,7 @@ use crate::auto::announce;
 use crate::core::*;
 use crate::q;
 use fetch_core::catalog::*;
+use fetch_core::depends::{FORGET_NAMES, KEEP_NAMES, TARGETS};
 use fetch_core::model::*;
 use fetch_core::scan::{Part, Report};
 use fetch_core::util::*;
@@ -11,6 +12,7 @@ use fetch_core::views::manage::missing;
 use fetch_core::{input, markdown};
 use serde::Deserialize;
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use worker::*;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -20,8 +22,8 @@ impl Via { fn id(self) -> &'static str { match self { Via::Web => "web", Via::Mc
 /// What a card needs. The description stays out, since it can be 60 KB.
 pub const CARD: &str = "p.id, p.slug, p.owner_id, p.kind, p.title, p.summary, p.icon_key, p.ai, p.ai_stated, p.ai_note, p.license, p.status, p.downloads, p.follows, p.created_at, p.updated_at, p.published_at, p.side, u.username AS owner, u.org AS owner_org";
 const FROM: &str = "FROM projects p JOIN users u ON u.id = p.owner_id";
-const VERSION: &str = "SELECT v.id, v.project_id, v.number, v.channel, v.changelog, v.loaders, v.game_versions, v.depends, v.status, v.downloads, v.created_at, v.published_at, f.id AS file_id, f.name AS file_name, f.size AS file_size, f.sha512, f.sha1, f.r2_key, f.scan, f.scan_report, json_array_length(v.contents) AS holds
-  FROM versions v LEFT JOIN files f ON f.version_id = v.id";
+const COLUMNS: &str = "v.id, v.project_id, v.number, v.channel, v.changelog, v.loaders, v.game_versions, v.depends, v.status, v.downloads, v.created_at, v.published_at, f.id AS file_id, f.name AS file_name, f.size AS file_size, f.sha512, f.sha1, f.r2_key, f.scan, f.scan_report, json_array_length(v.contents) AS holds";
+fn version_sql() -> String { format!("SELECT {COLUMNS}, {TARGETS} AS targets FROM versions v LEFT JOIN files f ON f.version_id = v.id") }
 const OPEN: &str = "('draft','rejected')";
 /// Who may edit a project, and who may also delete it or give it away. The project is p and the person is ?2.
 pub const MINE: &str = "(p.owner_id = ?2 OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = ?2 AND m.accepted = 1) OR EXISTS (SELECT 1 FROM org_members o WHERE o.org_id = p.owner_id AND o.user_id = ?2 AND o.accepted = 1))";
@@ -81,10 +83,20 @@ pub async fn with_html(c: &Core, mut p: Project) -> Res<Project> {
 }
 
 pub fn versions_query(c: &Core, id: &str, all: bool) -> Res<Query> {
-    Ok(q!(c, format!("{VERSION} WHERE v.project_id = ? {} ORDER BY COALESCE(v.published_at, v.created_at) DESC, v.created_at DESC LIMIT 200", if all { "" } else { "AND v.status = 'published'" }), id))
+    Ok(q!(c, format!("{} WHERE v.project_id = ? {} ORDER BY COALESCE(v.published_at, v.created_at) DESC, v.created_at DESC LIMIT 200", version_sql(), if all { "" } else { "AND v.status = 'published'" }), id))
 }
 pub async fn versions(c: &Core, p: &Project, u: Option<&User>) -> Res<Vec<Version>> { versions_query(c, &p.id, can_edit(p, u))?.all().await }
-pub async fn get_version(c: &Core, id: &str) -> Res<Version> { match q!(c, format!("{VERSION} WHERE v.id = ?"), id).one().await? { Some(v) => Ok(v), None => stop(404, "There's no version here.") } }
+pub async fn get_version(c: &Core, id: &str) -> Res<Version> { match q!(c, format!("{} WHERE v.id = ?", version_sql()), id).one().await? { Some(v) => Ok(v), None => stop(404, "There's no version here.") } }
+/// The public versions these hashes belong to, by the hash in lowercase, in one query.
+pub async fn versions_by_hash(c: &Core, hashes: &[String]) -> Res<HashMap<String, Version>> {
+    #[derive(Deserialize)] struct Hit { hash: String, #[serde(flatten)] v: Version }
+    let list: HashSet<String> = hashes.iter().map(|h| h.to_lowercase()).filter(|h| matches!(h.len(), 40 | 128)).collect();
+    if list.is_empty() { return Ok(HashMap::new()) }
+    let hits: Vec<Hit> = q!(c, format!("SELECT j.value AS hash, {COLUMNS}, {TARGETS} AS targets FROM json_each(?) j JOIN files f ON f.sha512 = j.value OR f.sha1 = j.value JOIN versions v ON v.id = f.version_id JOIN projects p ON p.id = v.project_id WHERE v.status = 'published' AND p.status = 'published' ORDER BY f.rowid"), serde_json::to_string(&list)?).all().await?;
+    let mut out = HashMap::new();
+    for h in hits { out.entry(h.hash).or_insert(h.v); }
+    Ok(out)
+}
 pub async fn parts(c: &Core, version: &str) -> Res<Vec<Part>> { let s: Option<String> = q!(c, "SELECT contents FROM versions WHERE id = ?", version).value("contents").await?; Ok(s.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()) }
 pub async fn own_version(c: &Core, id: &str, u: &User) -> Res<(Project, Version)> { let v = get_version(c, id).await?; Ok((own_project(c, &v.project_id, u).await?, v)) }
 
@@ -182,7 +194,7 @@ fn set_categories(c: &Core, id: &str, list: &[String]) -> Res<Vec<Query>> {
 }
 fn version_tags(c: &Core, id: &str) -> Res<Vec<Query>> {
     let add = |kind: &str, col: &str| Ok::<_, Oops>(q!(c, format!("INSERT OR IGNORE INTO project_tags (project_id, kind, value) SELECT v.project_id, '{kind}', j.value FROM versions v, json_each(v.{col}) j WHERE v.project_id = ? AND v.status = 'published'"), id));
-    Ok(vec![q!(c, "DELETE FROM project_tags WHERE project_id = ? AND kind IN ('loader','game')", id), add("loader", "loaders")?, add("game", "game_versions")?])
+    Ok(vec![q!(c, "DELETE FROM project_tags WHERE project_id = ? AND kind IN ('loader','game')", id), add("loader", "loaders")?, add("game", "game_versions")?, q!(c, FORGET_NAMES, id), q!(c, KEEP_NAMES, id)])
 }
 
 pub async fn create_project(c: &Core, u: &User, new: NewProject, via: Via) -> Res<Project> {
@@ -358,7 +370,7 @@ pub async fn store_file(c: &Core, p: &Project, v: &Version, name: &str, body: Bo
         ON CONFLICT(version_id) DO UPDATE SET id = excluded.id, name = excluded.name, size = excluded.size, sha512 = excluded.sha512, sha1 = excluded.sha1, r2_key = excluded.r2_key, scan = excluded.scan, scan_report = excluded.scan_report, created_at = excluded.created_at"),
         new_id(), name, size as i64, &r.sha512, &r.sha1, &key, &r.report.verdict, serde_json::to_string(found)?, now(), &v.id).run().await?;
     if saved == 0 { files.delete(&key).await?; return stop(409, "This version changed while the file was uploading. Reload and try again.") }
-    let mut more = vec![q!(c, "UPDATE versions SET depends = ?, contents = ? WHERE id = ?", serde_json::to_string(&r.report.detected.depends)?, serde_json::to_string(&std::mem::take(&mut r.report.detected.contents))?, &v.id)];
+    let mut more = vec![q!(c, "UPDATE versions SET depends = ?, names = ?, named = 1, contents = ? WHERE id = ?", serde_json::to_string(&r.report.detected.depends)?, serde_json::to_string(&r.report.detected.names)?, serde_json::to_string(&std::mem::take(&mut r.report.detected.contents))?, &v.id)];
     // What the file says is a first answer. The author's own always wins.
     if let Some(s) = r.report.detected.side.as_ref().filter(|_| p.kind == Kind::Mod) { more.push(q!(c, "UPDATE projects SET side = ? WHERE id = ? AND side = ''", s, &p.id)) }
     c.batch(more).await?;

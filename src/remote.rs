@@ -142,6 +142,8 @@ async fn mr<T: serde::de::DeserializeOwned>(path: &str) -> Res<T> {
     let mut r = get(&format!("https://api.modrinth.com/v2{path}"), &[]).await?;
     match r.status_code() { 200 => Ok(r.json().await?), 404 => stop(404, "Modrinth doesn't know that name."), _ => stop(400, "Modrinth isn't answering right now. Try again in a minute.") }
 }
+/// The id that stays the same when a project changes its address.
+pub async fn modrinth_id(slug: &str) -> Res<String> { #[derive(Deserialize)] struct P { id: String } Ok(mr::<P>(&format!("/project/{}", enc(slug))).await?.id) }
 /// Proof of ownership: this code has to be in the Modrinth profile's bio.
 /// Gives the things in a modpack their real names and pages. Whatever stays unknown keeps the name of its file.
 pub async fn name_parts(c: &Core, list: &mut [Part]) {

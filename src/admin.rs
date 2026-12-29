@@ -193,7 +193,9 @@ pub async fn view(c: &Core, me: &User, q: &Params, rest: &[&str]) -> Res<Shown> 
             let tables = ["users", "projects", "versions", "files", "reports", "sessions", "tokens", "notifications", "collections", "audit"];
             let mut list = vec![q!(c, format!("SELECT {PERSON} FROM users u WHERE u.role != 'user' ORDER BY u.role, u.username"))];
             list.push(q!(c, format!("SELECT {} ", tables.iter().map(|t| format!("(SELECT count(*) FROM {t}) AS {t}")).collect::<Vec<_>>().join(", "))));
+            list.push(q!(c, "SELECT count(*) AS files, COALESCE(sum(v.named = 1), 0) AS read, EXISTS (SELECT 1 FROM settings WHERE key = ?) AS busy FROM versions v JOIN files f ON f.version_id = v.id JOIN projects p ON p.id = v.project_id WHERE p.kind IN ('plugin','mod')", crate::depends::JOB));
             let r = c.batch(list).await?;
+            let names: NamesRead = r[2].results()?.into_iter().next().unwrap_or_default();
             let counts: serde_json::Value = r[1].results::<serde_json::Value>()?.into_iter().next().unwrap_or_default();
             let rows: Vec<(&str, i64)> = tables.iter().map(|t| (*t, counts.get(*t).and_then(|v| v.as_i64()).unwrap_or(0))).collect();
             let has = |k: &str| c.env.var(k).map(|v| !v.to_string().is_empty()).unwrap_or(false) || c.env.secret(k).map(|v| !v.to_string().is_empty()).unwrap_or(false);
@@ -205,7 +207,7 @@ pub async fn view(c: &Core, me: &User, q: &Params, rest: &[&str]) -> Res<Shown> 
                 ("Log in with Discord", with.contains(&"discord"), "DISCORD_ID and DISCORD_SECRET"),
                 ("Visit counts", has("UMAMI_SCRIPT") && has("UMAMI_ID"), "Umami, without cookies"),
             ];
-            ("Settings".into(), "site", view::site(view::Site { signups: s.signups, banner: &s.banner, banner_tone: &s.tone, setup: &setup, staff: &r[0].results()?, tables: &rows }))
+            ("Settings".into(), "site", view::site(view::Site { signups: s.signups, banner: &s.banner, banner_tone: &s.tone, setup: &setup, staff: &r[0].results()?, tables: &rows, names: &names }))
         }
         ["moderation"] => return Ok(Shown::Go("/admin/review".into())),
         _ => return stop(404, "There's nothing here."),
@@ -243,6 +245,11 @@ pub async fn act(c: &Core, me: &User, f: &Params, rest: &[&str]) -> Res<String> 
                 audit(c, me, "site.settings", "site", "", "", "", &format!("sign-ups {signups}{}", if banner.is_empty() { ", no notice".to_string() } else { format!(", notice \"{}\"", cut(&banner, 80)) }))?]).await?;
             SITE.set(None);
             Ok("/admin/site?m=saved".into())
+        }
+        // Only marks the files. The five-minute timer reads them.
+        ["names"] if admin => {
+            c.batch(vec![q!(c, fetch_core::depends::READ_AGAIN), q!(c, "INSERT OR REPLACE INTO settings (key, value) VALUES (?, '1')", crate::depends::JOB), audit(c, me, "site.names", "site", "", "", "", "")?]).await?;
+            Ok("/admin/site?m=reading".into())
         }
         ["members", id, rest @ ..] => {
             let Some(t) = q!(c, "SELECT id, username, role, avatar_key FROM users WHERE id = ?", *id).one::<Target>().await? else { return stop(404, "There's nobody here with that name.") };

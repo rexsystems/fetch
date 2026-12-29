@@ -63,10 +63,10 @@ pub fn privacy(own_server: bool) -> Markup {
 pub struct Endpoint { pub group: &'static str, pub method: &'static str, pub path: &'static str, pub scope: &'static str, pub what: &'static str, pub note: &'static str }
 const fn e(group: &'static str, method: &'static str, path: &'static str, scope: &'static str, what: &'static str, note: &'static str) -> Endpoint { Endpoint { group, method, path, scope, what, note } }
 pub const ENDPOINTS: &[Endpoint] = &[
-    e("Find", "GET", "/search", "", "Search projects", "q, type, category, not_category, loader, version, license, ai (none, not-generated, generated), side (client, server, both; for mods), updated (week, month, quarter, year), stable=1 for projects with a release-channel version, source=1 for open source ones, sort (relevance, trending, downloads, follows, newest, updated, name), page, limit up to 100. Repeat a parameter or use commas for several values. Every category must match, any loader or version may. Add facets=1 to also get how many projects each category, loader, version and license would give."),
+    e("Find", "GET", "/search", "", "Search projects", "q, type, category, not_category, loader, version, license, ai (none, not-generated, generated), side (client, server, both; for mods), updated (week, month, quarter, year), stable=1 for projects with a release-channel version, source=1 for open source ones, sort (relevance, trending, downloads, follows, newest, updated, name), page, limit up to 100. Repeat a parameter or use commas for several values. Every category must match, any loader or version may. Add facets=1 to also get how many projects each category, loader, version and license would give. requires_external is true when a project needs something that isn't on Fetch."),
     e("Find", "GET", "/projects", "", "Several projects at once", "ids: up to 100 ids or slugs, with commas."),
     e("Find", "GET", "/project/{project}", "", "One project", "By slug or id."),
-    e("Find", "GET", "/project/{project}/versions", "", "Its versions", "Newest first. Narrow it with loader, version and channel."),
+    e("Find", "GET", "/project/{project}/versions", "", "Its versions", "Newest first. Narrow it with loader, version and channel. What a version needs is in depends, see Dependencies below."),
     e("Find", "GET", "/project/{project}/latest", "", "Its newest version that fits", "Takes the same loader, version and channel as the list. A 404 means nothing fits."),
     e("Find", "GET", "/project/{project}/gallery", "", "Its gallery images", ""),
     e("Find", "GET", "/project/{project}/members", "", "Who makes it", "The owner first, then the members."),
@@ -77,6 +77,7 @@ pub const ENDPOINTS: &[Endpoint] = &[
     e("Find", "GET", "/tags", "", "Every type, category, loader, license and Minecraft version", ""),
     e("Find", "GET", "/stats", "", "How much there is", ""),
     e("Update installed files", "GET", "/file/{hash}", "", "Which version a file is", "SHA-512 or SHA-1 of the file."),
+    e("Update installed files", "POST", "/files", "", "Which versions many files are", "Send {\"hashes\": [...]}, up to 200, SHA-512 and SHA-1 mixed as you like. The answer is {\"files\": {hash: version}}, with each hash the way you sent it. Hashes we don't know are left out."),
     e("Update installed files", "POST", "/updates", "", "The newest version for each file you have", "Send {\"hashes\": [...], \"loaders\": [...], \"game_versions\": [...]}, up to 200 hashes. You get the newest version that fits for each hash we know."),
     e("You", "GET", "/me", "read", "Whose key this is", ""),
     e("You", "GET", "/me/projects", "read", "Your projects, drafts included", ""),
@@ -89,6 +90,7 @@ pub const ENDPOINTS: &[Endpoint] = &[
     e("Publish", "PUT", "/project/{project}/gallery", "drafts", "Add a gallery image", "The caption goes in title."),
     e("Publish", "POST", "/project/{project}/version", "drafts", "Start a draft version", "Send number and game_versions. Optional: channel, changelog, loaders."),
     e("Publish", "PATCH", "/version/{version}", "drafts", "Change a version", ""),
+    e("Publish", "PATCH", "/version/{version}/depends", "drafts", "Say where its dependencies are", "Send {\"depends\": [...]} with the ones to change, see Dependencies below. It counts for every version of the project, so a public project also needs the publish permission."),
     e("Publish", "PUT", "/version/{version}/file", "drafts", "Upload a version's file", "The body is the file, its name goes in name."),
     e("Publish", "POST", "/project/{project}/publish", "publish", "Publish a draft project", "The answer says published or review."),
     e("Publish", "POST", "/version/{version}/publish", "publish", "Publish a draft version", ""),
@@ -121,9 +123,95 @@ pub fn api(base: &str, signed_in: bool) -> Markup {
         }
         @for g in groups { h2 { (g) } div.endpoints { @for e in ENDPOINTS.iter().filter(|e| e.group == g) { details.endpoint { summary { span class={ "verb verb-" (e.method.to_lowercase()) } { (e.method) } code { (e.path) } span { (e.what) } }
             @if !e.note.is_empty() { p { (e.note) } } p { @if e.scope.is_empty() { "No key needed." } @else { "Needs a key with " strong { (SCOPES.iter().find(|s| s.0 == e.scope).map_or(e.scope, |s| s.1)) } "." } } @if e.method == "GET" && e.scope.is_empty() { (copy(&format!("curl {base}/api/v1{}", e.path))) } } } } }
+        section id="depends" { h2 { "Dependencies" }
+            p { "Every version lists what its file asks for, and where to get it:" }
+            pre.code tabindex="0" { "\"depends\": [\n  { \"name\": \"RexShop\", \"required\": true, \"project_id\": \"zZeeJR2RkL\", \"slug\": \"rex-shop\", \"external\": null },\n  { \"name\": \"Vault\", \"required\": false, \"project_id\": null, \"slug\": null,\n    \"external\": { \"source\": \"github\", \"id\": \"MilkBowl/Vault\", \"url\": \"https://github.com/MilkBowl/Vault\" } }\n]" }
+            p { code { "project_id" } " is the one public project whose own file has that plugin name or mod id. Upper and lower case don't matter. When no project has it, or more than one does, it's null: we don't guess. A project that names itself gets null too." }
+            p { code { "external" } " is a page outside Fetch that the author linked. " code { "source" } " is modrinth, hangar, spigot, github, curseforge, web for any other site, or a name the author gave. " code { "id" } " is the project's id on that site, or null when we don't know it. The author wrote this link, so show people where it goes before you download from it." }
+            p { code { "requires_external" } " on a project is true when a required dependency has no " code { "project_id" } ". It goes by the newest version on the release channel, or the newest of all when there is none." }
+            h3 { "Set them by hand" }
+            p { "On the site it's on a version's edit page, under What it needs. In the API, name each dependency and one place:" }
+            pre.code tabindex="0" { "curl -X PATCH " (base) "/api/v1/version/{version}/depends \\\n  -H \"Authorization: Bearer $FETCH_KEY\" \\\n  -d '{\"depends\": [\n    { \"name\": \"RexShop\", \"project\": \"rex-shop\" },\n    { \"name\": \"PlaceholderAPI\", \"external\": { \"url\": \"https://modrinth.com/plugin/placeholderapi\" } },\n    { \"name\": \"Vault\", \"automatic\": true }\n  ]}'" }
+            p { code { "source" } " and " code { "id" } " are read from links to sites we know, and you can send them yourself for any other. " code { "automatic" } " goes back to the name. With only a " code { "name" } ", it points nowhere. Your choice wins over the name, and later versions keep it." }
+        }
         h2 { "When something goes wrong" } p { "The answer is " code { "{\"error\": \"what to do about it\"}" } " with a fitting status: 400 for a mistake in the request, 401 for a bad key, 403 for a missing permission, 404, 409 when it already exists, 429 when you're too fast." }
         h2 { "For tools" } p { "The whole API as an OpenAPI file: " a href="/api/v1/openapi.json" data-hard { "openapi.json" } ". For an AI, the " a href="/connect" { "MCP server" } " is easier." }
         p.muted { (i("rss")) " Every public project also has a feed of new versions at " code { "/plugin/{slug}/feed.xml" } "." }
+    })
+}
+
+/// What the answers look like. A type with "null" in it means the field is always there and can be null.
+fn schemas() -> serde_json::Value {
+    use serde_json::{Value, json};
+    let text = |d: &str| if d.is_empty() { json!({ "type": "string" }) } else { json!({ "type": "string", "description": d }) };
+    let maybe = |d: &str| json!({ "type": ["string", "null"], "description": d });
+    let time = || json!({ "type": "string", "format": "date-time" });
+    let maybe_time = |d: &str| json!({ "type": ["string", "null"], "format": "date-time", "description": d });
+    let number = |d: &str| if d.is_empty() { json!({ "type": "integer" }) } else { json!({ "type": "integer", "description": d }) };
+    let list = |d: &str| json!({ "type": "array", "items": { "type": "string" }, "description": d });
+    let counts = || json!({ "type": "object", "additionalProperties": { "type": "integer" } });
+    let link = |n: &str| json!({ "$ref": format!("#/components/schemas/{n}") });
+    // Everything is always there, apart from the ones named here.
+    let object = |about: &str, props: Value, but: &[&str]| { let need: Vec<&String> = props.as_object().into_iter().flatten().map(|p| p.0).filter(|k| !but.contains(&k.as_str())).collect(); json!({ "type": "object", "description": about, "required": need, "properties": props }) };
+    let status = json!({ "type": "string", "enum": ["draft", "review", "published", "rejected"], "description": "Anything but published is only shown to the people on the project" });
+    json!({
+        "Error": { "type": "object", "properties": { "error": { "type": "string" } } },
+        "Project": object("A project. description, links and ai_note only come when you ask for one project.", json!({
+            "id": text("Never changes"), "slug": text("Its address. The author can change it"), "type": { "type": "string", "enum": KINDS.iter().map(|k| k.id()).collect::<Vec<_>>() }, "title": text(""), "summary": text(""), "author": text("The username of its owner"), "status": status.clone(),
+            "ai": { "type": ["string", "null"], "enum": ["none", "assisted", "generated", null], "description": "How much AI made it. Null when the author hasn't said" }, "side": { "type": ["string", "null"], "enum": SIDES.iter().map(|s| json!(s.0)).chain([Value::Null]).collect::<Vec<_>>(), "description": "Where a mod has to be installed. Null when it isn't said, and for everything that isn't a mod" },
+            "license": text("An SPDX id, or ARR for all rights reserved"), "categories": list(""), "loaders": list("What its public versions run on"), "game_versions": list("The Minecraft versions its public versions are for"),
+            "requires_external": { "type": "boolean", "description": "True when its newest release has a required dependency without a project_id" },
+            "downloads": number(""), "follows": number(""), "icon": maybe("The address of an image. Null when it has none"), "published_at": maybe_time("Null while it was never public"), "updated_at": time(), "url": text("Its page"),
+            "description": text("Markdown"), "links": { "type": "object", "description": "Only the ones the author filled in", "properties": { "source": text(""), "issues": text(""), "wiki": text(""), "discord": text("") } }, "ai_note": text("What AI did, in the author's words. Can be empty"), "edit": text("Where its owner edits it. Only after you made it")
+        }), &["description", "links", "ai_note", "edit"]),
+        "Version": object("One version of a project, with its file.", json!({
+            "id": text(""), "project_id": text(""), "number": text(""), "channel": { "type": "string", "enum": ["release", "beta", "alpha"] }, "status": status, "changelog": text("Markdown. Can be empty"), "loaders": list(""), "game_versions": list(""),
+            "depends": { "type": "array", "items": link("Dependency") }, "downloads": number(""), "published_at": maybe_time("Null while it isn't public"),
+            "file": { "description": "Null when a draft has no file yet. A public version always has one", "anyOf": [link("File"), { "type": "null" }] }
+        }), &[]),
+        "File": object("The file of a version.", json!({ "name": text(""), "size": number("In bytes"), "sha512": text("In hex"), "sha1": maybe("In hex. Null for a short while on some older files"), "url": text("Where to download it") }), &[]),
+        "Dependency": object("Something a version needs. When project_id and external are both null, we don't know where to get it.", json!({
+            "name": text("The plugin name or mod id, as the file has it"), "required": { "type": "boolean" }, "project_id": maybe("The public project on Fetch that has it, or null"), "slug": maybe("The same project's address, or null"),
+            "external": { "description": "Where the author says it is outside Fetch, or null", "anyOf": [link("External"), { "type": "null" }] }
+        }), &[]),
+        "External": object("A page outside Fetch, given by the author.", json!({ "source": text("modrinth, hangar, spigot, github, curseforge, web, or a name the author gave"), "id": maybe("The project's id on that site, or null when we don't know it"), "url": { "type": "string", "format": "uri", "description": "Always http or https" } }), &[]),
+        "SearchResults": object("One page of results.", json!({ "total": number("How many fit on every page together"), "page": number("Starts at 1"), "pages": number(""), "projects": { "type": "array", "items": link("Project") },
+            "facets": object("Only with facets=1. How many projects each choice would give.", json!({ "category": counts(), "loader": counts(), "version": counts(), "license": counts() }), &[]) }), &["facets"]),
+    })
+}
+/// The status and the shape of an endpoint's answer, for the ones that give projects and versions.
+fn answer(method: &str, path: &str) -> (u16, Option<serde_json::Value>) {
+    use serde_json::json;
+    let link = |n: &str| json!({ "$ref": format!("#/components/schemas/{n}") });
+    let many = |n: &str| json!({ "type": "array", "items": link(n) });
+    let by_hash = || json!({ "type": "object", "description": "By hash", "additionalProperties": link("Version") });
+    match (method, path) {
+        ("GET", "/search") => (200, Some(link("SearchResults"))),
+        ("GET", "/projects" | "/me/projects") => (200, Some(many("Project"))),
+        ("GET" | "PATCH", "/project/{project}") => (200, Some(link("Project"))),
+        ("POST", "/project") => (201, Some(link("Project"))),
+        ("GET", "/project/{project}/versions") => (200, Some(many("Version"))),
+        ("GET", "/project/{project}/latest" | "/file/{hash}") | ("GET" | "PATCH", "/version/{version}") | ("PATCH", "/version/{version}/depends") => (200, Some(link("Version"))),
+        ("POST", "/project/{project}/version") => (201, Some(link("Version"))),
+        ("PUT", "/project/{project}/release") => (201, Some(json!({ "type": "object", "properties": { "status": { "type": "string" }, "check": { "type": "string" }, "findings": { "type": "array", "items": { "type": "object" } }, "version": link("Version"), "edit": { "type": "string" } } }))),
+        ("POST", "/files") => (200, Some(json!({ "type": "object", "required": ["files"], "properties": { "files": by_hash() } }))),
+        ("POST", "/updates") => (200, Some(by_hash())),
+        ("GET", "/user/{username}") => (200, Some(json!({ "type": "object", "required": ["username", "bio", "avatar", "joined_at", "url", "projects"], "properties": { "username": { "type": "string" }, "bio": { "type": "string" }, "avatar": { "type": ["string", "null"] }, "joined_at": { "type": "string", "format": "date-time" }, "url": { "type": "string" }, "projects": many("Project") } }))),
+        ("GET", "/list/{list}") => (200, Some(json!({ "type": "object", "required": ["id", "name", "about", "owner", "projects"], "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "about": { "type": "string" }, "owner": { "type": "string" }, "projects": many("Project") } }))),
+        _ => (200, None),
+    }
+}
+/// What to send, where that's JSON with a shape of its own.
+fn body(path: &str) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let words = |max: Option<u64>| { let mut v = json!({ "type": "array", "items": { "type": "string" } }); if let Some(n) = max { v["maxItems"] = json!(n) } v };
+    let maybe = || json!({ "type": ["string", "null"] });
+    Some(match path {
+        "/files" => json!({ "type": "object", "required": ["hashes"], "properties": { "hashes": words(Some(200)) } }),
+        "/updates" => json!({ "type": "object", "required": ["hashes"], "properties": { "hashes": words(Some(200)), "loaders": words(None), "game_versions": words(None) } }),
+        "/version/{version}/depends" => json!({ "type": "object", "required": ["depends"], "properties": { "depends": { "type": "array", "minItems": 1, "maxItems": 60, "items": { "type": "object", "required": ["name"], "additionalProperties": false, "properties": { "name": { "type": "string" }, "project": { "type": ["string", "null"], "description": "The id or slug of a public project" }, "project_id": { "type": ["string", "null"], "description": "Another name for project" },
+            "external": { "type": ["object", "null"], "required": ["url"], "additionalProperties": false, "properties": { "url": { "type": "string" }, "source": maybe(), "id": maybe() } }, "automatic": { "type": "boolean", "description": "Look for the name again" } } } } } }),
+        _ => return None,
     })
 }
 
@@ -132,12 +220,16 @@ pub fn openapi(base: &str) -> serde_json::Value {
     let mut paths = Map::new();
     for e in ENDPOINTS {
         let params: Vec<Value> = e.path.split('{').skip(1).filter_map(|p| p.split('}').next()).map(|n| json!({ "name": n, "in": "path", "required": true, "schema": { "type": "string" } })).collect();
-        let mut op = json!({ "summary": e.what, "tags": [e.group], "responses": { "200": { "description": "OK" }, "default": { "description": "What went wrong", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } } } });
+        let (status, shape) = answer(e.method, e.path);
+        let mut good = json!({ "description": "OK" });
+        if let Some(s) = shape { good["content"] = json!({ "application/json": { "schema": s } }) }
+        let mut op = json!({ "summary": e.what, "tags": [e.group], "responses": { status.to_string(): good, "default": { "description": "What went wrong", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } } } });
+        if let Some(b) = body(e.path) { op["requestBody"] = json!({ "required": true, "content": { "application/json": { "schema": b } } }) }
         if !e.note.is_empty() { op["description"] = json!(e.note) }
         if e.path == "/search" { op["parameters"] = ["q", "type", "category", "not_category", "loader", "version", "license", "ai", "side", "updated", "stable", "source", "sort", "page", "limit", "facets"].iter().map(|n| json!({ "name": n, "in": "query", "schema": { "type": "string" } })).collect() } else if !params.is_empty() { op["parameters"] = json!(params) }
         if !e.scope.is_empty() { op["security"] = json!([{ "key": [] }]) }
         paths.entry(e.path).or_insert_with(|| json!({}))[e.method.to_lowercase()] = op;
     }
     json!({ "openapi": "3.1.0", "info": { "title": "Fetch", "version": "1", "description": "Free Minecraft plugins, mods, packs and shaders.", "license": { "name": "AGPL-3.0-only" } }, "servers": [{ "url": format!("{base}/api/v1") }], "paths": paths,
-        "components": { "securitySchemes": { "key": { "type": "http", "scheme": "bearer" } }, "schemas": { "Error": { "type": "object", "properties": { "error": { "type": "string" } } } } } })
+        "components": { "securitySchemes": { "key": { "type": "http", "scheme": "bearer" } }, "schemas": schemas() } })
 }

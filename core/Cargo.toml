@@ -22,3 +22,4 @@ unicode-normalization = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 futures = { version = "0.3", default-features = false, features = ["executor", "std"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }

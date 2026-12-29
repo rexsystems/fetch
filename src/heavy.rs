@@ -2,9 +2,9 @@
 use crate::core::*;
 use crate::projects::Scanned;
 use crate::remote::Maven;
-use crate::{auth, auto, mcp, remote};
+use crate::{auth, auto, depends, mcp, remote};
 use fetch_core::catalog::Kind;
-use fetch_core::scan::{Finding, Level, NoLibrary, Report, scan};
+use fetch_core::scan::{self, Detected, Finding, Level, NoLibrary, Report, scan};
 use fetch_core::util::hex;
 use fetch_core::zip::Source;
 use fetch_core::{Fail, bad};
@@ -36,6 +36,7 @@ async fn run(env: &Env, req: &mut Request) -> Res<Response> {
         "/derive" => { let (p, s, n): (String, String, u32) = req.json().await?; json(&auth::derive(&p, &s, n).await?) }
         "/scan" => { let (kind, key, size): (Kind, String, u64) = req.json().await?; json(&check(&c, kind, &key, size).await?) }
         "/hash" => { let (key, size): (String, u64) = req.json().await?; let (a, b, _) = hashes(&c, &key, size, false).await?; json(&(a, b)) }
+        "/names" => json(&depends::read_some(&c).await?),
         "/import" => { let id: String = req.json().await?; json(&remote::import(&c, &id).await?) }
         "/sync" => { let only: String = req.json().await?; auto::sync(&c, &only).await?; json(&true) }
         "/mcp" => {
@@ -69,6 +70,9 @@ impl Source for Stored {
         Ok(Cow::Owned(b))
     }
 }
+
+/// Only what the file says about itself, read a piece at a time.
+pub async fn describe(c: &Core, kind: Kind, key: &str, size: u64) -> Res<Detected> { Ok(scan::describe(kind, &Stored { bucket: c.files()?, key: key.into(), size }).await?) }
 
 async fn check(c: &Core, kind: Kind, key: &str, size: u64) -> Res<Scanned> {
     let (sha512, sha1, data) = hashes(c, key, size, kind.is_jar()).await?;

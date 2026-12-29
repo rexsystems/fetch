@@ -4,6 +4,7 @@ mod api;
 mod auth;
 mod auto;
 mod core;
+mod depends;
 mod heavy;
 mod logins;
 mod mail;
@@ -35,5 +36,6 @@ async fn scheduled(e: ScheduledEvent, env: Env, _: ScheduleContext) {
     log("releases", c.ask::<bool>("sync", "sync", &"").await.map(|_| ()));
     log("trends", projects::trends(&c).await);
     log("hashes", projects::missing_hashes(&c).await);
+    log("names", depends::work(&c).await);
     log("suspensions", admin::lift_ended(&c).await);
 }

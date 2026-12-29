@@ -190,7 +190,9 @@ ok(JSON.parse((await mallory.post(`/resourcepack/${slug}/follow`, { on: "0" }, {
 
 // --- the API with a key
 const key = async (c, scope) => (await c.post("/settings/tokens", { name: "ci", scope, days: "30" })).t.match(/fetch_[A-Za-z0-9]{40}/)[0];
-const call = async (k, method, path, body, type) => { const r = await fetch(`${B}/api/v1${path}`, { method, headers: { Authorization: `Bearer ${k}`, ...(type ? { "Content-Type": type } : {}) }, body: body && !type ? JSON.stringify(body) : body }); const t = await r.text(); let j; try { j = JSON.parse(t); } catch { j = t; } return { s: r.status, j }; };
+// Same here: more than a minute's worth of requests.
+const patient = async (url, init) => { const r = await fetch(url, init); if (r.status !== 429) return r; await new Promise((go) => setTimeout(go, 61_000)); return fetch(url, init); };
+const call = async (k, method, path, body, type) => { const r = await patient(`${B}/api/v1${path}`, { method, headers: { Authorization: `Bearer ${k}`, ...(type ? { "Content-Type": type } : {}) }, body: body && !type ? JSON.stringify(body) : body }); const t = await r.text(); let j; try { j = JSON.parse(t); } catch { j = t; } return { s: r.status, j }; };
 const kRead = await key(alice, ["read"]), kDraft = await key(alice, ["read", "drafts"]), kAll = await key(alice, ["read", "drafts", "publish", "social", "delete"]);
 ok((await call(kRead, "GET", "/me")).j.username === alice.name && (await call("fetch_" + "b".repeat(40), "GET", "/me")).s === 401, "a key says whose it is");
 ok((await call(kRead, "POST", "/project", { type: "mod" })).s === 403, "a key can only do what it was made for");
@@ -211,6 +213,126 @@ ok((await call(await key(mallory, ["read", "drafts", "publish", "delete"]), "DEL
 ok((await fetch(`${B}/mod/${mslug}/feed.xml`)).headers.get("content-type").includes("atom") && (await (await fetch(`${B}/badge/${mslug}/version.svg`)).text()).includes("1.1.0"), "feed and badge");
 const spec = await (await fetch(`${B}/api/v1/openapi.json`)).json(); ok(Object.keys(spec.paths).length > 20, "the OpenAPI file");
 for (const p of Object.keys(spec.paths).filter((p) => spec.paths[p].get && !spec.paths[p].get.security)) { if (p === "/projects") continue; const u = p.replace("{project}", mslug).replace("{version}", vid).replace("{username}", alice.name).replace("{hash}", h2).replace("{list}", "none"); const s = (await fetch(`${B}/api/v1${u}`)).status; ok(s === 200 || p.includes("{list}"), `GET ${p}`, s); }
+
+// --- what a version needs, and many files at once
+const schemas = spec.components.schemas;
+// Enough of JSON Schema for our own file: says what doesn't fit.
+const misfit = (v, s, at = "") => {
+  if (s.$ref) return misfit(v, schemas[s.$ref.split("/").pop()], at);
+  if (s.anyOf) { const all = s.anyOf.map((x) => misfit(v, x, at)); return all.some((x) => !x.length) ? [] : all[0]; }
+  const type = v === null ? "null" : Array.isArray(v) ? "array" : Number.isInteger(v) ? "integer" : typeof v;
+  if (s.type && ![].concat(s.type).includes(type)) return [`${at} is ${type}`];
+  if (s.enum && !s.enum.includes(v)) return [`${at} is ${v}`];
+  if (type === "array") return v.flatMap((x, i) => misfit(x, s.items ?? {}, `${at}[${i}]`));
+  if (type !== "object") return [];
+  return [...(s.required ?? []).filter((k) => !(k in v)).map((k) => `${at}.${k} is missing`), ...Object.entries(v).flatMap(([k, x]) => s.properties?.[k] ? misfit(x, s.properties[k], `${at}.${k}`) : s.additionalProperties ? misfit(x, s.additionalProperties, `${at}.${k}`) : s.properties ? [`${at}.${k} isn't in the schema`] : [])];
+};
+const fits = (v, path, method = "get", status = 200) => { const m = misfit(v, spec.paths[path][method].responses[status].content["application/json"].schema); ok(!m.length, `${method.toUpperCase()} ${path} answers what its schema says`, m.slice(0, 5).join("; ")); };
+const pub = async (path, init) => { const r = await patient(`${B}/api/v1${path}`, init); return { s: r.status, j: await r.json(), h: r.headers }; };
+const post = (path, body) => pub(path, { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) });
+const plugin = (name, need, soft = []) => zipSync({ "plugin.yml": strToU8(`name: ${name}\nversion: 1.0\nmain: a.B\ndepend: [${need}]\nsoftdepend: [${soft}]\n`), "a/B.class": strToU8("fine" + name + need) }, { mtime: "2026-01-02" });
+const shop = `Shop_${tag}`, need = `Need_${tag}`;
+const start = async (title, file, publish = true) => {
+  const p = (await call(kAll, "POST", "/project", { type: "plugin", title, summary: "Something for the tests.", description: "x".repeat(60), categories: ["economy"], license: "MIT", ai: "none" })).j;
+  const v = (await call(kAll, "PUT", `/project/${p.id}/release?name=a.jar&versions=1.21.4`, file, "application/octet-stream")).j.version;
+  if (publish) await call(kAll, "POST", `/project/${p.id}/publish`);
+  return { ...p, v: v.id };
+};
+const buyer = await start(`Buyer ${tag}`, plugin(need, `${shop}, Vault`, [need, "PlaceholderAPI"]));
+const see = async (id = buyer.v) => Object.fromEntries((await pub(`/version/${id}`)).j.depends.map((d) => [d.name, d]));
+let dep = await see();
+ok(dep[shop].project_id === null && dep[shop].slug === null && dep[shop].external === null && dep[shop].required === true, "a name nobody has points nowhere", JSON.stringify(dep));
+const draft = await start(`Draft ${tag}`, plugin(shop, ""), false);
+ok((await see())[shop].project_id === null, "a draft doesn't count");
+const seller = await start(`A shop ${tag}`, plugin(shop.toUpperCase(), ""));
+dep = await see();
+ok(dep[shop].project_id === seller.id && dep[shop].slug === seller.slug, "publishing it makes the name point there, whatever its case", JSON.stringify(dep));
+ok(dep[need].project_id === null, "a project doesn't need itself");
+ok((await anonC.get(`/plugin/${buyer.slug}?a`)).t.includes(`href="/plugin/${seller.slug}" data-project>${shop}`), "its page links there");
+ok((await pub(`/project/${buyer.id}?a=1`)).j.requires_external === true && (await pub(`/project/${seller.id}?a=1`)).j.requires_external === false, "it still needs Vault, which isn't here");
+const twin = await start(`Another shop ${tag}`, plugin(shop, ""));
+ok((await see())[shop].project_id === null, "two projects with one name are none");
+const set = (k, depends, id = buyer.v) => call(k, "PATCH", `/version/${id}/depends`, { depends });
+a = await set(kAll, [{ name: shop, project: twin.slug }, { name: "vault", external: { url: "https://github.com/MilkBowl/Vault" } }, { name: "PlaceholderAPI", external: { source: "modrinth", id: "lKEzGugV", url: "https://modrinth.com/plugin/placeholderapi" } }]);
+dep = Object.fromEntries(a.j.depends?.map((d) => [d.name, d]) ?? []);
+ok(a.s === 200 && dep[shop].project_id === twin.id && dep.Vault.external?.id === "MilkBowl/Vault" && dep.PlaceholderAPI.external?.source === "modrinth", "the author says where they are", JSON.stringify(a));
+fits(a.j, "/version/{version}/depends", "patch");
+for (const [what, d] of [["other schemes", [{ name: "Vault", external: { url: "javascript:alert(1)" } }]], ["names it doesn't have", [{ name: "Nope", project: twin.slug }]], ["itself", [{ name: shop, project: buyer.id }]], ["two places at once", [{ name: shop, project: twin.slug, external: { url: "https://a.b" } }]], ["a list with nothing in it", []]]) { const r = await set(kAll, d); ok(r.s === 400 && typeof r.j.error === "string", `not ${what}`, JSON.stringify(r)); }
+ok((await set(kAll, [{ name: shop, project: draft.id }])).s === 404, "nor a draft");
+ok((await set(kDraft, [{ name: shop, automatic: true }])).s === 403 && (await set(await key(mallory, ["read", "drafts", "publish"]), [{ name: shop, automatic: true }])).s === 403, "a public project needs a publish key of its own people");
+ok((await call(kAll, "PUT", `/project/${buyer.id}/release?name=a.jar&versions=1.21.4&number=2.0&publish=1&channel=release`, plugin(need, `${shop}, Vault`), "application/octet-stream")).j.status === "published", "a new version comes out");
+const newer = (await pub(`/project/${buyer.id}/latest?b`)).j;
+ok(newer.number === "2.0" && newer.depends.find((d) => d.name === shop).project_id === twin.id && newer.depends.find((d) => d.name === "Vault").external.source === "github", "and keeps what the author said", JSON.stringify(newer.depends));
+
+// On the site
+r = await alice.get(`/manage/${buyer.id}/versions/${newer.id}`);
+ok(r.t.includes("What it needs") && r.t.includes(`value="${B}/plugin/${twin.slug}"`) && r.t.includes('value="https://github.com/MilkBowl/Vault"'), "the version's page shows them");
+const form = `/manage/${buyer.id}/versions/${newer.id}/depends`;
+r = await alice.post(form, { "name-0": shop, "pick-0": "link", "link-0": `${B}/plugin/${seller.slug}`, "name-1": "Vault", "pick-1": "none", "link-1": "" });
+dep = await see(newer.id);
+ok(r.s === 303 && dep[shop].project_id === seller.id && dep.Vault.external === null, "and changes them", r.s + JSON.stringify(dep));
+await alice.post(form, { "name-0": shop, "pick-0": "auto", "link-0": `${B}/plugin/${seller.slug}`, "name-1": "Vault", "pick-1": "auto", "link-1": "https://example.com/typed" });
+dep = await see(newer.id);
+ok(dep.Vault.external?.url === "https://example.com/typed", "a link that's typed in is used, whatever the dropdown says", JSON.stringify(dep));
+ok((await alice.post(form, { "name-0": shop, "pick-0": "link", "link-0": "ftp://a.b/c", "name-1": "Vault", "pick-1": "none" })).s === 400 && [403, 404].includes((await mallory.post(form, { "name-0": shop, "pick-0": "auto", "name-1": "Vault", "pick-1": "auto" })).s), "but not to anything, and not for strangers");
+await alice.post(form, { "name-0": shop, "pick-0": "auto", "link-0": "", "name-1": "Vault", "pick-1": "link", "link-1": "https://example.com/vault" });
+dep = await see(newer.id);
+ok(dep[shop].project_id === null && dep.Vault.external.source === "web", "back to finding it by name");
+ok((await anonC.get(`/plugin/${buyer.slug}?c`)).t.includes('href="https://example.com/vault" rel="ugc nofollow noopener">Vault'), "links to other sites are marked");
+await alice.post(`/manage/${twin.id}/withdraw`, {});
+ok((await see(newer.id))[shop].project_id === seller.id, "with one of the two gone, the name is clear again");
+
+// Many files at once
+const fileOf = (id) => pub(`/version/${id}`).then((r) => r.j.file);
+const [f3, f4, f5] = [await fileOf(buyer.v), await fileOf(newer.id), await fileOf(seller.v)];
+const ask = [f3.sha1, f4.sha512, f5.sha1.toUpperCase(), "0".repeat(40), "zz", f5.sha512];
+a = await post("/files", { hashes: ask });
+ok(a.s === 200 && Object.keys(a.j.files).sort().join() === [ask[0], ask[1], ask[2], ask[5]].sort().join(), "SHA-1 and SHA-512 together, unknown ones left out", JSON.stringify(a).slice(0, 300));
+fits(a.j, "/files", "post");
+for (const h of [ask[0], ask[1], ask[2]]) ok(JSON.stringify(a.j.files[h]) === JSON.stringify((await pub(`/file/${h}`)).j), "each is what /file/{hash} says");
+ok(a.h.get("access-control-allow-origin") === "*", "from a browser too");
+const kept = await post("/files", { hashes: [draft.v, ...(JSON.parse(sql(`SELECT sha1, sha512 FROM files WHERE version_id = '${draft.v}'`))[0].results.flatMap((x) => [x.sha1, x.sha512]))] });
+ok(kept.s === 200 && !Object.keys(kept.j.files).length, "a draft's file stays unknown");
+a = await post("/files", { hashes: Array.from({ length: 201 }, (_, i) => i.toString(16).padStart(40, "0")) });
+ok(a.s === 400 && Object.keys(a.j).join() === "error" && typeof a.j.error === "string", "201 hashes are too many", JSON.stringify(a));
+ok((await post("/files", { hashes: Array.from({ length: 200 }, (_, i) => i.toString(16).padStart(40, "0")) })).s === 200, "200 are fine");
+a = await post("/files", { hashes: [] });
+ok(a.s === 200 && JSON.stringify(a.j) === '{"files":{}}', "none gives none", JSON.stringify(a));
+ok((await post("/files", "{}")).s === 400 && (await post("/files", "nope")).s === 400 && (await pub("/files")).s === 404, "it has to be asked right");
+a = await post("/updates", { hashes: [f3.sha1] });
+ok(a.j[f3.sha1].number === "2.0" && a.j[f3.sha1].depends.find((d) => d.name === shop).project_id === seller.id, "updates say where things are too", JSON.stringify(a.j));
+fits(a.j, "/updates", "post");
+
+// Every answer against the OpenAPI file, and what released panels read against how it was.
+const answers = { "/search": `/search?q=${tag}&facets=1`, "/projects": `/projects?ids=${buyer.id},${mslug}`, "/project/{project}": `/project/${buyer.id}?d`, "/project/{project}/versions": `/project/${buyer.id}/versions?d`, "/project/{project}/latest": `/project/${mslug}/latest?d`, "/version/{version}": `/version/${buyer.v}`, "/file/{hash}": `/file/${f3.sha512}`, "/user/{username}": `/user/${alice.name}` };
+for (const [path, url] of Object.entries(answers)) fits((await pub(url)).j, path);
+fits((await call(kRead, "GET", "/me/projects")).j, "/me/projects");
+fits((await call(kAll, "POST", `/project/${buyer.id}/version`, { number: "3.0", game_versions: ["1.21.4"] })).j, "/project/{project}/version", "post", 201);
+const kinds = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v === null ? "null" : Array.isArray(v) ? "array" : typeof v]));
+const before = { project: { id: "string", slug: "string", type: "string", title: "string", summary: "string", author: "string", status: "string", ai: "string", side: "null", license: "string", categories: "array", loaders: "array", game_versions: "array", downloads: "number", follows: "number", icon: "string", published_at: "string", updated_at: "string", url: "string", description: "string", links: "object", ai_note: "string" },
+  version: { id: "string", project_id: "string", number: "string", channel: "string", status: "string", changelog: "string", loaders: "array", game_versions: "array", depends: "array", downloads: "number", published_at: "string", file: "object" }, file: { name: "string", size: "number", sha512: "string", sha1: "string", url: "string" }, depends: { name: "string", required: "boolean" } };
+const same = (now, was) => Object.entries(was).filter(([k, t]) => kinds(now)[k] !== t).map(([k]) => k).join();
+const [bp, bv] = [(await pub(answers["/project/{project}"])).j, (await pub(answers["/version/{version}"])).j];
+ok(!same(bp, before.project) && !same(bv, before.version) && !same(bv.file, before.file) && !same(bv.depends[0], before.depends), "the old fields are there, with the same types", [same(bp, before.project), same(bv, before.version), same(bv.file, before.file), same(bv.depends[0], before.depends)].join("|"));
+const listed = (await pub(`/search?q=${tag}&type=plugin&limit=50&e`)).j.projects;
+ok(listed.find((p) => p.id === buyer.id).requires_external === true && listed.find((p) => p.id === seller.id).requires_external === false, "a search says which ones need more");
+
+// Files from before their names were kept
+sql(`UPDATE versions SET names = '[]', named = 0 WHERE project_id = '${seller.id}'`); sql(`DELETE FROM project_names WHERE project_id = '${seller.id}'`);
+ok((await see(newer.id))[shop].project_id === null, "without its name it can't be found");
+const timer = () => fetch(`${B}/cdn-cgi/handler/scheduled?cron=*/5+*+*+*+*`).then((r) => r.text());
+await timer();
+ok((await see(newer.id))[shop].project_id === null, "nothing is read until an admin says so");
+ok((await mod.post("/admin/names", {})).s === 404 && (await alice.post("/admin/names", {})).s === 404, "and only an admin can");
+sql(`UPDATE users SET role = 'admin' WHERE username = '${mod.name}'`);
+const state = () => sql("SELECT v.id, v.names, v.named, v.depends FROM versions v ORDER BY v.id") + sql("SELECT * FROM project_names ORDER BY name, project_id");
+const strip = (s) => s.replace(/"(duration|sql_duration_ms|served_by|rows_read|size_after)": ?[^,}]*/g, "");
+const rounds = async () => { r = await mod.post("/admin/names", {}); for (let i = 0; i < 20 && JSON.parse(sql("SELECT count(*) n FROM settings WHERE key = 'read_names'"))[0].results[0].n; i++) await timer(); return strip(state()); };
+const once = await rounds();
+ok(r.loc === "/admin/site?m=reading" && (await see(newer.id))[shop].project_id === seller.id, "the job reads it from the file", r.s + (r.loc ?? ""));
+ok((await rounds()) === once, "twice gives the same");
+ok(/<b>\d+|\d+ of \d+ files? read/.test((await mod.get("/admin/site")).t), "the admin page says how far it is");
+sql(`UPDATE users SET role = 'moderator' WHERE username = '${mod.name}'`);
 
 // --- working together
 await alice.post(`/manage/${plug}/members`, { username: mallory.name });
