@@ -2,7 +2,7 @@
 use crate::auth::*;
 use crate::core::*;
 use crate::projects::*;
-use crate::{admin, api, auto, depends, logins, mail, oauth, orgs, q, remote};
+use crate::{admin, api, auto, depends, logins, mirrors, mail, oauth, orgs, q, remote};
 use fetch_core::catalog::*;
 use fetch_core::depends::{Pick, needed, typed};
 use fetch_core::model::*;
@@ -75,7 +75,7 @@ fn go(to: impl AsRef<str>, status: u16) -> Res<Response> { let h = Headers::new(
 fn done(to: String) -> Res<Response> { go(to, 303) }
 fn notice(m: &str) -> &'static str {
     match m {
-        "saved" => "Saved.", "reading" => "On it. The files are read over the next few minutes.", "created" => "Draft created. Add a version and a description next.", "published" => "Published. It's public now.", "review" => "Sent for review. A moderator will look at it.", "withdrawn" => "It's private again.", "deleted" => "Deleted.",
+        "saved" => "Saved.", "mirroring" => "On it. They come in over the next few minutes, two at a time.", "claimed" => "It's yours now.", "reading" => "On it. The files are read over the next few minutes.", "created" => "Draft created. Add a version and a description next.", "published" => "Published. It's public now.", "review" => "Sent for review. A moderator will look at it.", "withdrawn" => "It's private again.", "deleted" => "Deleted.",
         "reported" => "Thanks. A moderator will read your report.", "imported" => "Imported as a draft.", "linked" => "Your Modrinth account is linked.", "done" => "Done.", "discarded" => "Suggestions discarded.", "revoked" => "Disconnected.", "password" => "Password changed.", "listed" => "Your lists are saved.",
         "queued" => "On it. This takes a few seconds.", "invited" => "Invited. They'll see it in their notifications.", "joined" => "You're on the project now.", "left" => "Done. They're off the project.", "totp" => "Two-step login is on.", "nototp" => "Two-step login is off.", "handed" => "Handed over.", "formed" => "Your organization is ready. Invite someone, or move projects into it.", "inorg" => "You're in. Its projects are on this page now.", "synced" => "Saved. We look at GitHub within the hour.", "hooked" => "Connected. There's a test message in your channel.", "moved" => "Moved.", "sent" => "Sent.", "connected" => "Connected. You can log in with it now.", "mailsent" => "Sent. Press the link in that email within a day.", "mailok" => "Your email is confirmed.", "mailoff" => "Your address is removed.", "newpass" => "Your new password is saved. Log in with it.", _ => "",
     }
@@ -198,7 +198,7 @@ async fn route(cx: &mut Cx, req: Option<&mut Request>) -> Res<Response> {
         ["made", name] if get => return match fetch_core::made::draw(name) { Some(s) => send(s, "image/svg+xml", 200, &[("Cache-Control", "public, max-age=31536000, immutable"), ("Access-Control-Allow-Origin", "*")]), None => send("Not found".into(), "text/plain", 404, &[]) },
         ["upload", token] if cx.method == Method::Put => return apart(upload_link(cx, req, token)).await,
         ["badge", slug, what] if get => return apart(badge(&c, slug, what.trim_end_matches(".svg"))).await,
-        ["robots.txt"] => return send(format!("User-agent: *\nAllow: /\n{}\nSitemap: {}/sitemap.xml\n", ["/manage", "/settings", "/admin", "/moderation", "/new", "/import", "/lists", "/following", "/notifications", "/org/", "/dl/", "/upload/", "/api/v1/", "/mcp", "/oauth/", "/authorize", "/search?", "/*?*sort=", "/*?*page="].iter().map(|p| format!("Disallow: {p}")).collect::<Vec<_>>().join("\n"), c.base), "text/plain", 200, &[]),
+        ["robots.txt"] => return send(format!("User-agent: *\nAllow: /\n{}\nSitemap: {}/sitemap.xml\n", ["/manage", "/settings", "/admin", "/moderation", "/new", "/claim", "/import", "/lists", "/following", "/notifications", "/org/", "/dl/", "/upload/", "/api/v1/", "/mcp", "/oauth/", "/authorize", "/search?", "/*?*sort=", "/*?*page="].iter().map(|p| format!("Disallow: {p}")).collect::<Vec<_>>().join("\n"), c.base), "text/plain", 200, &[]),
         ["llms.txt"] => return send(format!("# Fetch\n\n> Free Minecraft plugins, mods, modpacks, resource packs, datapacks and shaders. AI-made work is welcome and always labelled.\n\n- MCP server (search, and make drafts for a person to publish): {0}/mcp\n- JSON API: {0}/api, as OpenAPI: {0}/api/v1/openapi.json\n- How to connect: {0}/connect\n- Rules: {0}/rules\n", c.base), "text/plain; charset=utf-8", 200, &[]),
         ["opensearch.xml"] => return send(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><OpenSearchDescription xmlns=\"http://a9.com/-/spec/opensearch/1.1/\"><ShortName>Fetch</ShortName><Description>Free Minecraft plugins, mods and packs</Description><Image height=\"16\" width=\"16\" type=\"image/svg+xml\">{0}/favicon.svg</Image><Url type=\"text/html\" template=\"{0}/search?q={{searchTerms}}\"/></OpenSearchDescription>", c.base), "application/opensearchdescription+xml", 200, &[]),
         ["sitemap.xml"] => return apart(sitemap(&c)).await,
@@ -274,7 +274,7 @@ async fn feed(c: &Core, slug: &str) -> Res<Response> {
     let p = get_project(c, slug, None).await?;
     let at = format!("{}{}", c.base, p.url());
     let items: String = versions(c, &p, None).await?.iter().take(30).map(|v| format!("<entry><id>{at}/version/{0}</id><title>{1} {2}</title><updated>{3}</updated><link href=\"{at}/version/{0}\"/><content type=\"html\">{4}</content></entry>", v.id, xml(&p.title), xml(&v.number), iso(v.when()), xml(&markdown::render(&v.changelog)))).collect();
-    send(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed xmlns=\"http://www.w3.org/2005/Atom\"><id>{at}</id><title>{}</title><updated>{}</updated><author><name>{}</name></author><link href=\"{at}\"/><link rel=\"self\" href=\"{at}/feed.xml\"/>{items}</feed>", xml(&p.title), iso(p.updated_at), xml(&p.owner)), "application/atom+xml; charset=utf-8", 200, &[])
+    send(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed xmlns=\"http://www.w3.org/2005/Atom\"><id>{at}</id><title>{}</title><updated>{}</updated><author><name>{}</name></author><link href=\"{at}\"/><link rel=\"self\" href=\"{at}/feed.xml\"/>{items}</feed>", xml(&p.title), iso(p.updated_at), xml(if p.mirror.is_empty() { &p.owner } else { &p.made_by })), "application/atom+xml; charset=utf-8", 200, &[])
 }
 async fn sitemap(c: &Core) -> Res<Response> {
     #[derive(Deserialize)] struct P { kind: Kind, slug: String, updated_at: i64 }
@@ -334,7 +334,7 @@ async fn people(cx: &mut Cx, seg: &[&str]) -> Res<Response> {
     let user = cx.user.clone();
     let u = user.as_ref();
     let q = cx.query.clone();
-    let private = matches!(seg.first(), Some(&"new" | &"import" | &"lists" | &"notifications" | &"manage" | &"settings" | &"following" | &"org"));
+    let private = matches!(seg.first(), Some(&"new" | &"claim" | &"import" | &"lists" | &"notifications" | &"manage" | &"settings" | &"following" | &"org"));
     if private && u.is_none() { return go(format!("/login?next={}", enc(&cx.path)), 302) }
     if matches!(seg.first(), Some(&"moderation" | &"admin")) && !u.is_some_and(User::is_mod) { return stop(404, "There's nothing here.") }
 
@@ -425,6 +425,10 @@ async fn people(cx: &mut Cx, seg: &[&str]) -> Res<Response> {
         }).await,
 
         ["new"] => page(cx, 200, Meta { title: "New project", ..Default::default() }, manage::new_project(Kind::parse(q.get("type")), &orgs::mine(&c, &cx.me()?.id).await?, q.get("org"))),
+        ["claim", id] => apart(async {
+            let (p, m) = mirrors::claimable(&c, id).await?;
+            page(cx, 200, Meta { title: &format!("Claim {}", p.title), hidden: true, ..Default::default() }, manage::claim(&p, &m.repo, &mirrors::code(&p, cx.me()?), logins::on(&c).contains(&"github")))
+        }).await,
         ["import"] => page(cx, 200, Meta { title: "Import from GitHub", ..Default::default() }, manage::import(&remote::jobs(&c, &cx.me()?.id).await?)),
         ["lists"] => page(cx, 200, Meta { title: "Your lists", ..Default::default() }, pages::lists(&lists_query(&c, &cx.me()?.id, true, "")?.all::<Collection>().await?)),
         ["following"] => apart(async {
@@ -545,7 +549,7 @@ async fn show_project(cx: &Cx, kind: &str, slug: &str, rest: &[&str]) -> Res<Res
         let mut trail = vec![("Fetch", format!("{}/", c.base)), (p.kind.many(), format!("{}{}", c.base, p.kind.path())), (p.title.as_str(), at.clone())];
         if let Some(v) = version { trail.push((&v.number, format!("{}{}", c.base, path))) }
         let mut app = json!({ "@type": "SoftwareApplication", "@id": format!("{at}#project"), "name": p.title, "description": p.summary, "url": at, "applicationCategory": "GameApplication", "applicationSubCategory": format!("Minecraft {}", p.kind.one().to_lowercase()),
-            "operatingSystem": "Minecraft", "author": { "@type": if p.owner_org == 1 { "Organization" } else { "Person" }, "name": p.owner, "url": format!("{}/user/{}", c.base, p.owner) },
+            "operatingSystem": "Minecraft", "author": if p.mirror.is_empty() { json!({ "@type": if p.owner_org == 1 { "Organization" } else { "Person" }, "name": p.owner, "url": format!("{}/user/{}", c.base, p.owner) }) } else { json!({ "@type": "Organization", "name": p.made_by, "url": p.links().source }) },
             "offers": { "@type": "Offer", "price": 0, "priceCurrency": "USD" }, "dateModified": iso(p.updated_at), "keywords": tags.category.iter().filter_map(|x| p.kind.category(x)).chain(tags.loader.iter().map(|l| loader(l))).collect::<Vec<_>>().join(", "),
             "interactionStatistic": { "@type": "InteractionCounter", "interactionType": "https://schema.org/DownloadAction", "userInteractionCount": p.downloads }, "isAccessibleForFree": true });
         if let Some(t) = p.published_at { app["datePublished"] = json!(iso(t)) }
@@ -571,11 +575,13 @@ async fn came_back(cx: &Cx, id: &str) -> Res<Response> {
     cx.set_trip("");
     if !c.limit("RL_AUTH", &cx.ip).await? { return stop(429, "Too many tries. Wait a minute, then try again.") }
     let trip = logins::Trip::check(&packed, &cx.query)?;
-    if cx.query.has("error") || cx.query.get("code").is_empty() { return if trip.why == "in" { stop(400, format!("You didn't let {} log you in. Try again, or use a password.", provider(id))) } else { done("/settings/security".into()) } }
+    if cx.query.has("error") || cx.query.get("code").is_empty() { return if trip.why == "in" { stop(400, format!("You didn't let {} log you in. Try again, or use a password.", provider(id))) } else { done(if trip.next.starts_with("/claim/") { trip.next } else { "/settings/security".into() }) } }
     let who = logins::who(c, id, cx.query.get("code"), &trip.state).await?;
     if trip.why != "in" {
         let u = cx.me()?;
         if u.id != trip.why { return stop(403, "You're logged in as someone else now. Go back to Settings and try again.") }
+        // They came to show that a project is theirs, not to log in with it.
+        if let Some(p) = trip.next.strip_prefix("/claim/") { let p = mirrors::by_account(c, p, u, &who).await?; return done(format!("/manage/{}?m=claimed", p.id)) }
         logins::connect(c, u, &who).await?;
         return done("/settings/security?m=connected".into());
     }
@@ -761,6 +767,14 @@ async fn post(cx: &mut Cx, seg: &[&str], f: &Params) -> Res<Response> {
             if !AI.iter().any(|a| a.0 == f.get("ai")) { return stop(400, "Pick one of the answers.") }
             q!(c, "UPDATE projects SET ai = ?, ai_stated = 1 WHERE owner_id = ? AND ai_stated = 0", f.get("ai"), &u.id).run().await?;
             done("/manage?m=saved".into())
+        }).await,
+        ["claim", id] => apart(async { let p = mirrors::by_file(&c, id, cx.me()?).await?; done(format!("/manage/{}?m=claimed", p.id)) }).await,
+        ["claim", id, "github"] => apart(async {
+            let (p, _) = mirrors::claimable(&c, id).await?;
+            let t = logins::Trip::new(&cx.me()?.id, &format!("/claim/{}", p.id));
+            let to = logins::start(&c, "github", &t.state)?;
+            cx.set_trip(&t.pack());
+            done(to)
         }).await,
         ["import"] => apart(async {
             let Some(kind) = Kind::parse(f.get("type")) else { return stop(400, "Say what it is.") };

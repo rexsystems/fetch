@@ -179,6 +179,7 @@ pub async fn view(c: &Core, me: &User, q: &Params, rest: &[&str]) -> Res<Shown> 
                 else { q!(c, "SELECT i.repo, i.status, i.note, i.tries, i.updated_at, u.username AS owner FROM imports i JOIN users u ON u.id = i.user_id WHERE i.status = ? OR (? = 'waiting' AND i.status = 'running') ORDER BY i.updated_at DESC LIMIT 100", status, status).all().await? };
             ("Imports".into(), "imports", view::imports(&list, status))
         }
+        ["mirrors"] => ("Added by Fetch".into(), "mirrors", view::mirrors(&crate::mirrors::list(c).await?, me.role == "admin")),
         ["log"] => {
             let what = match q.get("what") { s @ ("review" | "report" | "user" | "site") => s, _ => "" };
             let wh = match what { "review" => "action IN ('approve', 'reject', 'takedown')", "report" => "action LIKE 'report.%'", "user" => "action LIKE 'user.%'", "site" => "action LIKE 'site.%'", _ => "1 = 1" };
@@ -246,6 +247,12 @@ pub async fn act(c: &Core, me: &User, f: &Params, rest: &[&str]) -> Res<String> 
             SITE.set(None);
             Ok("/admin/site?m=saved".into())
         }
+        ["mirrors"] if admin => {
+            let list = if f.get("do") == "popular" { fetch_core::mirrors::POPULAR.iter().map(|(s, r)| (*s, r.to_string())).collect() } else { vec![fetch_core::mirrors::source(f.get("link"))?] };
+            crate::mirrors::add(c, me, &list).await?;
+            Ok("/admin/mirrors?m=mirroring".into())
+        }
+        ["mirrors", id] if admin => { crate::mirrors::again(c, id).await?; Ok("/admin/mirrors?m=mirroring".into()) }
         // Only marks the files. The five-minute timer reads them.
         ["names"] if admin => {
             c.batch(vec![q!(c, fetch_core::depends::READ_AGAIN), q!(c, "INSERT OR REPLACE INTO settings (key, value) VALUES (?, '1')", crate::depends::JOB), audit(c, me, "site.names", "site", "", "", "", "")?]).await?;

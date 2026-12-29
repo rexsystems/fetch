@@ -20,7 +20,7 @@ pub enum Via { Web, Mcp, Import, Api }
 impl Via { fn id(self) -> &'static str { match self { Via::Web => "web", Via::Mcp => "mcp", Via::Import => "import", Via::Api => "api" } } }
 
 /// What a card needs. The description stays out, since it can be 60 KB.
-pub const CARD: &str = "p.id, p.slug, p.owner_id, p.kind, p.title, p.summary, p.icon_key, p.ai, p.ai_stated, p.ai_note, p.license, p.status, p.downloads, p.follows, p.created_at, p.updated_at, p.published_at, p.side, u.username AS owner, u.org AS owner_org";
+pub const CARD: &str = "p.id, p.slug, p.owner_id, p.kind, p.title, p.summary, p.icon_key, p.ai, p.ai_stated, p.ai_note, p.license, p.status, p.downloads, p.follows, p.created_at, p.updated_at, p.published_at, p.side, p.made_by, p.mirror, u.username AS owner, u.org AS owner_org";
 const FROM: &str = "FROM projects p JOIN users u ON u.id = p.owner_id";
 const COLUMNS: &str = "v.id, v.project_id, v.number, v.channel, v.changelog, v.loaders, v.game_versions, v.depends, v.status, v.downloads, v.created_at, v.published_at, f.id AS file_id, f.name AS file_name, f.size AS file_size, f.sha512, f.sha1, f.r2_key, f.scan, f.scan_report, json_array_length(v.contents) AS holds";
 fn version_sql() -> String { format!("SELECT {COLUMNS}, {TARGETS} AS targets FROM versions v LEFT JOIN files f ON f.version_id = v.id") }

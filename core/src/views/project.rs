@@ -78,7 +78,7 @@ pub fn page(d: Page) -> Markup {
                 (project_icon(p, Pic::Xl, true))
                 div.project-name {
                     h1 { (p.title) }
-                    p.by { "by " a href={ "/user/" (p.owner) } { (p.owner) } @for m in d.members.iter().filter(|m| m.accepted == 1) { ", " a href={ "/user/" (m.username) } { (m.username) } } }
+                    p.by { "by " @if p.mirror.is_empty() { a href={ "/user/" (p.owner) } { (p.owner) } } @else { (p.made_by) ", added by " a href={ "/user/" (p.owner) } { (p.owner) } } @for m in d.members.iter().filter(|m| m.accepted == 1) { ", " a href={ "/user/" (m.username) } { (m.username) } } }
                     p.lead-sum { (p.summary) }
                     div.tags { @if !p.public() { (status_tag(&p.status)) } (ai_tag(p)) (side_tag(p)) @for c in &d.tags.category { a.tag href={ (p.kind.path()) "?c=" (c) } { (category_tag(p.kind, c)) } } }
                 }
@@ -116,6 +116,7 @@ pub fn page(d: Page) -> Markup {
                 } } }
             } }
             aside.facts {
+                @if !p.mirror.is_empty() { section id="unclaimed" { h2 { "Is this yours?" } p { "Fetch added this page, not " (p.made_by) ". The files come from " a href=(p.mirror) rel="nofollow noopener" { (if p.mirror.contains("//github.com/") { "GitHub" } else { "Modrinth" }) } ", unchanged. If you make it, take it over." } a.btn.small href={ "/claim/" (p.id) } data-hard { "Claim it" } } }
                 section { h2 { "Works with" }
                     @if let Some(s) = SIDES.iter().find(|s| s.0 == p.side) { p.side-note { (i(side_icon(s.0))) span { strong { (s.1) } (s.2) } } }
                     @if !d.tags.loader.is_empty() { p.tags { @for l in &d.tags.loader { a.tag.tag-line href={ (p.kind.path()) "?l=" (l) } { (loader(l)) } } } }
@@ -123,7 +124,7 @@ pub fn page(d: Page) -> Markup {
                 }
                 @if !depends.is_empty() { section { h2 { "Needs" } ul.needs { @for x in &depends { li { @if let Some(to) = x.page() { a href=(to) data-project { (x.name) } } @else if let Some(e) = &x.external { a href=(e.url) rel="ugc nofollow noopener" { (x.name) } } @else if let Some(n) = need(&x.name).filter(|_| !x.manual) { a href={ "/" (n.kind.id()) "/" (n.slug) } data-project { (x.name) } } @else { (x.name) } span { (if x.required { "Required" } else { "Optional" }) } } } } } }
                 @if p.links().all().iter().any(|l| !l.3.is_empty()) { section { h2 { "Links" } ul.links { @for (_, ic, label, to) in p.links().all() { @if !to.is_empty() { li { a rel="ugc nofollow noopener" href=(to) { (i(ic)) (label) } } } } } } }
-                section { h2 { "Where AI helped" } p { @if p.ai_stated == 0 { "The author hasn't said yet." } @else if p.ai == "none" { "The author says no AI was used." } @else { (ai(&p.ai)) ". " (p.ai_note) } } }
+                section { h2 { "Where AI helped" } p { @if p.ai_stated == 0 { (if p.mirror.is_empty() { "The author hasn't said yet." } else { "We don't know. The author isn't here yet." }) } @else if p.ai == "none" { "The author says no AI was used." } @else { (ai(&p.ai)) ". " (p.ai_note) } } }
                 section { h2 { "Details" } dl {
                     div { dt { "License" } dd { (license(&p.license)) } } @if let Some(t) = p.published_at { div { dt { "Published" } dd { (ago(t)) } } } div { dt { "Updated" } dd { (ago(p.updated_at)) } } div { dt { "Project ID" } dd { button.idcopy type="button" data-copy=(p.id) { code { (p.id) } span.sr aria-live="polite" { "Copy" } } } }
                 } }

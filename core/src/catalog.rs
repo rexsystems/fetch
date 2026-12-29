@@ -87,7 +87,7 @@ pub const LOADERS: Pairs = &[
 pub fn loader(id: &str) -> &str { label_in(LOADERS, id).unwrap_or(id) }
 
 pub const LICENSES: Pairs = &[
-    ("MIT", "MIT"), ("Apache-2.0", "Apache 2.0"), ("GPL-3.0-only", "GPL 3.0"), ("LGPL-3.0-only", "LGPL 3.0"), ("AGPL-3.0-only", "AGPL 3.0"), ("MPL-2.0", "MPL 2.0"), ("BSD-3-Clause", "BSD 3-Clause"),
+    ("MIT", "MIT"), ("Apache-2.0", "Apache 2.0"), ("GPL-3.0-only", "GPL 3.0"), ("LGPL-3.0-only", "LGPL 3.0"), ("AGPL-3.0-only", "AGPL 3.0"), ("GPL-3.0-or-later", "GPL 3.0 or later"), ("LGPL-3.0-or-later", "LGPL 3.0 or later"), ("AGPL-3.0-or-later", "AGPL 3.0 or later"), ("EPL-2.0", "EPL 2.0"), ("MPL-2.0", "MPL 2.0"), ("BSD-3-Clause", "BSD 3-Clause"),
     ("CC0-1.0", "CC0 (public domain)"), ("CC-BY-4.0", "CC BY 4.0"), ("CC-BY-SA-4.0", "CC BY-SA 4.0"), ("CC-BY-NC-4.0", "CC BY-NC 4.0"), ("ARR", "All rights reserved"),
 ];
 pub fn license(id: &str) -> &str { label_in(LICENSES, id).unwrap_or(id) }

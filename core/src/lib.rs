@@ -4,6 +4,7 @@ pub mod depends;
 pub mod input;
 pub mod made;
 pub mod markdown;
+pub mod mirrors;
 pub mod model;
 pub mod readme;
 pub mod scan;

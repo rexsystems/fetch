@@ -2,7 +2,7 @@
 use crate::core::*;
 use crate::projects::Scanned;
 use crate::remote::Maven;
-use crate::{auth, auto, depends, mcp, remote};
+use crate::{auth, auto, depends, mcp, mirrors, remote};
 use fetch_core::catalog::Kind;
 use fetch_core::scan::{self, Detected, Finding, Level, NoLibrary, Report, scan};
 use fetch_core::util::hex;
@@ -36,6 +36,7 @@ async fn run(env: &Env, req: &mut Request) -> Res<Response> {
         "/derive" => { let (p, s, n): (String, String, u32) = req.json().await?; json(&auth::derive(&p, &s, n).await?) }
         "/scan" => { let (kind, key, size): (Kind, String, u64) = req.json().await?; json(&check(&c, kind, &key, size).await?) }
         "/hash" => { let (key, size): (String, u64) = req.json().await?; let (a, b, _) = hashes(&c, &key, size, false).await?; json(&(a, b)) }
+        "/mirror" => json(&mirrors::step(&c).await?),
         "/names" => json(&depends::read_some(&c).await?),
         "/import" => { let id: String = req.json().await?; json(&remote::import(&c, &id).await?) }
         "/sync" => { let only: String = req.json().await?; auto::sync(&c, &only).await?; json(&true) }

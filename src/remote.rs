@@ -9,10 +9,11 @@ use fetch_core::util::*;
 use fetch_core::{Fail, readme};
 use futures_util::StreamExt;
 use serde::Deserialize;
+use sha2::{Digest, Sha512};
 use worker::*;
 
 /// Fetches only from the hosts given, redirects included.
-async fn fetch_from(start: &str, hosts: &[&str], max: u64) -> Res<Vec<u8>> {
+pub async fn fetch_from(start: &str, hosts: &[&str], max: u64) -> Res<Vec<u8>> {
     let mut url = Url::parse(start).map_err(|_| Oops::Said(fetch_core::bad("That isn't a valid link.")))?;
     for _ in 0..5 {
         if url.scheme() != "https" || url.port().is_some() || !hosts.contains(&url.host_str().unwrap_or("")) { return stop(400, format!("Files can only be fetched from {}.", hosts[..hosts.len().min(2)].join(" or "))) }
@@ -85,7 +86,7 @@ pub async fn import(c: &Core, id: &str) -> Res<(Option<String>, String)> {
     match import_repo(c, &u, &job).await { Ok((id, note)) => Ok((Some(id), note)), Err(Oops::Said(Fail { msg, .. })) => Ok((None, msg)), Err(e) => Err(e) }
 }
 
-async fn import_repo(c: &Core, u: &User, job: &Job) -> Res<(String, String)> {
+pub async fn import_repo(c: &Core, u: &User, job: &Job) -> Res<(String, String)> {
     let (repo, kind) = (&job.repo, job.kind);
     // An earlier try was cut off halfway. Start clean.
     if let Some(id) = &job.project_id && let Ok(p) = own_project(c, id, u).await && p.status == "draft" { delete_project(c, &p).await? }
@@ -129,16 +130,18 @@ async fn import_repo(c: &Core, u: &User, job: &Job) -> Res<(String, String)> {
 
 // ---------------------------------------------------------------- Modrinth import
 
-#[derive(Deserialize)] struct MrLicense { id: String }
+#[derive(Deserialize)] pub struct MrLicense { pub id: String }
 #[derive(Deserialize)]
 pub struct MrProject {
-    pub id: String, slug: String, project_type: String, pub title: String, description: String, #[serde(default)] body: String, #[serde(default)] categories: Vec<String>, #[serde(default)] loaders: Vec<String>, icon_url: Option<String>, license: Option<MrLicense>,
-    source_url: Option<String>, issues_url: Option<String>, wiki_url: Option<String>, discord_url: Option<String>, downloads: i64, #[serde(default)] client_side: String, #[serde(default)] server_side: String,
+    pub id: String, slug: String, project_type: String, pub title: String, pub description: String, #[serde(default)] body: String, #[serde(default)] pub categories: Vec<String>, #[serde(default)] loaders: Vec<String>, pub icon_url: Option<String>, pub license: Option<MrLicense>,
+    pub source_url: Option<String>, pub issues_url: Option<String>, pub wiki_url: Option<String>, pub discord_url: Option<String>, downloads: i64, #[serde(default)] client_side: String, #[serde(default)] server_side: String,
 }
-#[derive(Deserialize)] struct MrFile { url: String, filename: String, primary: bool }
-#[derive(Deserialize)] struct MrVersion { version_number: String, version_type: String, changelog: Option<String>, game_versions: Vec<String>, loaders: Vec<String>, date_published: String, files: Vec<MrFile> }
+#[derive(Deserialize, Default)] pub struct MrHashes { #[serde(default)] sha512: String }
+#[derive(Deserialize)] pub struct MrFile { pub url: String, pub filename: String, pub primary: bool, #[serde(default)] hashes: MrHashes }
+impl MrFile { pub fn fits(&self, data: &[u8]) -> bool { !self.hashes.sha512.is_empty() && hex(&Sha512::digest(data)) == self.hashes.sha512.to_lowercase() } }
+#[derive(Deserialize)] pub struct MrVersion { pub id: String, pub version_number: String, pub version_type: String, #[serde(default)] changelog: Option<String>, pub game_versions: Vec<String>, pub loaders: Vec<String>, pub date_published: String, pub files: Vec<MrFile> }
 
-async fn mr<T: serde::de::DeserializeOwned>(path: &str) -> Res<T> {
+pub async fn mr<T: serde::de::DeserializeOwned>(path: &str) -> Res<T> {
     let mut r = get(&format!("https://api.modrinth.com/v2{path}"), &[]).await?;
     match r.status_code() { 200 => Ok(r.json().await?), 404 => stop(404, "Modrinth doesn't know that name."), _ => stop(400, "Modrinth isn't answering right now. Try again in a minute.") }
 }
@@ -176,7 +179,7 @@ pub async fn link_modrinth(c: &Core, u: &User, name: &str) -> Res<()> {
 fn mr_side(client: &str, server: &str) -> Option<String> {
     Some(match (client, server) { ("required" | "optional", "unsupported") => "client", ("unsupported", "required" | "optional") => "server", ("required", "optional") => "client", ("optional", "required") => "server", ("required", "required") => "both", ("optional", "optional") => "either", _ => return None }.into())
 }
-fn mr_kind(p: &MrProject) -> Option<Kind> {
+pub fn mr_kind(p: &MrProject) -> Option<Kind> {
     let any = |k: Kind| p.loaders.iter().any(|l| k.loaders().contains(&l.as_str()));
     match p.project_type.as_str() { "resourcepack" => Some(Kind::ResourcePack), "shader" => Some(Kind::Shader), "modpack" => Some(Kind::Modpack), _ if any(Kind::Plugin) => Some(Kind::Plugin), _ if any(Kind::Mod) => Some(Kind::Mod), _ if p.loaders.iter().any(|l| l == "datapack") => Some(Kind::Datapack), _ => None }
 }
@@ -186,7 +189,7 @@ pub async fn list_modrinth(u: &User) -> Res<Vec<(MrProject, Kind)>> {
     l.sort_by_key(|x| -x.0.downloads);
     Ok(l)
 }
-fn mr_category(kind: Kind, c: &str) -> Option<String> {
+pub fn mr_category(kind: Kind, c: &str) -> Option<String> {
     let c = match c { "game-mechanics" | "minigame" => "games", "decoration" => "cosmetic", "cursed" => "fun", "transportation" => if kind == Kind::Plugin { "teleport" } else { "transport" }, "worldgen" if kind == Kind::Plugin => "world", "storage" if kind == Kind::Plugin => "utility", "management" if kind == Kind::Mod => "utility", "multiplayer" => "social",
         "low" | "screenshot" => "optimization", "high" => "heavy", "semi-realistic" => "realistic", c => c };
     kind.category(c).map(|_| c.to_string())

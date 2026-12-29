@@ -25,7 +25,7 @@ pub fn json(status: u16, v: &Value) -> Res<Response> {
 fn project(c: &Core, p: &Project, t: Option<&Tags>, external: bool, full: bool) -> Value {
     let none = Tags::default();
     let t = t.unwrap_or(&none);
-    let mut v = json!({ "id": p.id, "slug": p.slug, "type": p.kind, "title": p.title, "summary": p.summary, "author": p.owner, "status": p.status, "ai": (p.ai_stated == 1).then_some(&p.ai), "side": (!p.side.is_empty()).then_some(&p.side), "license": p.license, "categories": t.category, "loaders": t.loader, "game_versions": t.game, "requires_external": external,
+    let mut v = json!({ "id": p.id, "slug": p.slug, "type": p.kind, "title": p.title, "summary": p.summary, "author": p.owner, "status": p.status, "ai": (p.ai_stated == 1).then_some(&p.ai), "side": (!p.side.is_empty()).then_some(&p.side), "license": p.license, "categories": t.category, "loaders": t.loader, "game_versions": t.game, "requires_external": external, "mirror": (!p.mirror.is_empty()).then(|| json!({ "made_by": p.made_by, "url": p.mirror })),
         "downloads": p.downloads, "follows": p.follows, "icon": p.icon().map(|k| format!("{}/{k}", c.base)), "published_at": p.published_at.map(iso), "updated_at": iso(p.updated_at), "url": format!("{}{}", c.base, p.url()) });
     if full { v["description"] = json!(p.body); v["links"] = json!(p.links()); v["ai_note"] = json!(p.ai_note) }
     v

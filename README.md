@@ -14,6 +14,7 @@ A home for free Minecraft plugins, mods, resource packs, datapacks, shaders and 
 - Import from GitHub releases, or from Modrinth for projects on your own account
 - Automatic file checks, and a moderation queue for new accounts and anything risky
 - **Organizations**: projects that belong to a team, with owners and members
+- Open plugins that others need, like Vault and LuckPerms, can be added with one press, and their authors claim them through GitHub
 - New GitHub releases become versions by themselves, and new versions are announced on Discord, both off until you turn them on
 - [A server check](https://fetch.rexsystems.me/check): pick your plugins or mods folder and see what has a newer version. The files are read in the browser and never sent
 - Changes to many projects at once
@@ -74,6 +75,7 @@ rustup target add wasm32-unknown-unknown
 npm run dev        # http://localhost:8787, with a local database and file storage
 npm test           # Rust tests
 npm run test:e2e   # the whole flow, against a running `npm run dev`
+npm run test:mirrors   # plugins Fetch adds itself and claiming them, after a build, with stand-ins for Modrinth and GitHub
 ```
 
 It runs on Cloudflare Workers, with D1 for data and R2 for files, or on any server with Docker: see [SELF-HOSTING.md](SELF-HOSTING.md). It fits the free plan: anything that needs more than 10 ms of CPU runs in a Durable Object (`src/heavy.rs`), and pages are cached for people who aren't logged in. To host your own copy, make those two, put their ids, your domain, `BASE_URL` and a [Turnstile](https://developers.cloudflare.com/turnstile/) sitekey in `wrangler.jsonc`, store the widget's secret with `npx wrangler secret put TURNSTILE_SECRET`, then run `npm run deploy`. Without that secret nobody can log in, which is on purpose. `UMAMI_SCRIPT` and `UMAMI_ID` count visits with your own [Umami](https://umami.is), so change or remove them. Your first admin is set by hand:
@@ -97,6 +99,7 @@ Three extras are off until their secrets are set on the Worker with `npx wrangle
 | `src/api.rs`, `src/mcp.rs`, `src/oauth.rs` | The API, the MCP server and its login |
 | `src/projects.rs`, `src/auth.rs` | Projects, versions, publishing and review. Accounts and Turnstile |
 | `core/src/depends.rs`, `src/depends.rs` | What a version needs and where to get it. Coming from before 0007_depends.sql? Press "Read all files again" once, in the admin settings |
+| `core/src/mirrors.rs`, `src/mirrors.rs` | Plugins Fetch adds itself, and handing them to their authors |
 | `src/logins.rs`, `src/mail.rs` | Logging in with GitHub and Discord. Email |
 | `src/remote.rs` | The GitHub and Modrinth imports |
 | `web/` | The style and the script. The reasons behind the look are in [DESIGN.md](DESIGN.md) |

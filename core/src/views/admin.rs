@@ -24,10 +24,10 @@ pub fn shell(s: &Shell, body: Markup) -> Markup {
     let groups: Vec<(&str, Vec<(&str, &str, &str, i64)>)> = vec![
         ("Today", vec![("overview", "/admin", "chart", 0), ("review", "/admin/review", "shield", w.queue + w.asked), ("reports", "/admin/reports", "flag", w.reports)]),
         ("People", vec![("members", "/admin/members", "user", 0), ("staff", "/admin/members?role=staff", "team", 0), ("suspended", "/admin/members?state=suspended", "not", 0)]),
-        ("Content", vec![("projects", "/admin/projects", "grid", 0), ("files", "/admin/files", "file", w.flagged), ("imports", "/admin/imports", "rss", w.failed)]),
+        ("Content", vec![("projects", "/admin/projects", "grid", 0), ("files", "/admin/files", "file", w.flagged), ("imports", "/admin/imports", "rss", w.failed), ("mirrors", "/admin/mirrors", "down", 0)]),
         ("Records", vec![("log", "/admin/log", "book", 0)]),
     ];
-    let names = |k: &str| match k { "overview" => "Overview", "review" => "Review queue", "reports" => "Reports", "members" => "Members", "staff" => "Staff", "suspended" => "Suspended", "projects" => "Projects", "files" => "Flagged files", "imports" => "Imports", "log" => "Audit log", _ => "Settings" };
+    let names = |k: &str| match k { "overview" => "Overview", "review" => "Review queue", "reports" => "Reports", "members" => "Members", "staff" => "Staff", "suspended" => "Suspended", "projects" => "Projects", "files" => "Flagged files", "imports" => "Imports", "mirrors" => "Added by Fetch", "log" => "Audit log", _ => "Settings" };
     html! { div.wrap.admin {
         nav.admin-side aria-label="Admin" {
             div.admin-who { (avatar(&s.me.username, s.me.avatar_key.as_deref(), Pic::S)) div { b { (s.me.username) } span { (role_name(&s.me.role)) } } }
@@ -77,7 +77,7 @@ fn said(a: &Audit) -> Markup {
         "approve" => "approved", "reject" => "asked for changes on", "takedown" => "took down", "report.handle" => "handled a report on", "report.reopen" => "reopened a report on",
         "user.trust" => "started trusting", "user.untrust" => "stopped trusting", "user.role" => "changed the role of", "user.suspend" => "suspended", "user.unsuspend" => "lifted the suspension of",
         "user.logout" => "signed out", "user.session" => "ended a session of", "user.keys" => "revoked every API key of", "user.key" => "revoked an API key of", "user.apps" => "disconnected the apps of",
-        "user.totp" => "turned off two-step login for", "user.delete" => "deleted the account", "user.note" => "wrote a note on", "site.settings" => "changed the site settings", "site.names" => "had every file read again for its names", _ => "changed",
+        "user.totp" => "turned off two-step login for", "user.delete" => "deleted the account", "user.note" => "wrote a note on", "site.settings" => "changed the site settings", "site.mirror" => "had Fetch add", "site.names" => "had every file read again for its names", _ => "changed",
     };
     html! { p { b { (a.actor) } " " (verb) " " @if a.target_kind != "site" { (target()) } @if !a.note.is_empty() { span.muted { ": " (a.note) } } } }
 }
@@ -322,6 +322,29 @@ pub fn imports(list: &[ImportRow], status: &str) -> Markup {
         @if list.is_empty() { p.muted { "Nothing here." } }
         @else { div.table-wrap { table.admin-table { thead { tr { th { "Repository" } th { "Who" } th { "State" } th { "Last change" } } }
             tbody { @for j in list { tr { td { b { (j.repo) } @if !j.note.is_empty() { p.muted { (j.note) } } } td { a href={ "/admin/members/" (j.owner) } { (j.owner) } } td { span.tag.{ "job-" (j.status) } { (j.status) @if j.tries > 1 { ", " (j.tries) " tries" } } } td { (when(j.updated_at)) } } } }
+        } } }
+    }
+}
+
+#[inline(never)]
+pub fn mirrors(list: &[Mirror], admin: bool) -> Markup {
+    let word = |m: &Mirror| match (m.status.as_str(), m.project_status.as_deref()) { ("waiting" | "running", _) if m.project_id.is_none() || m.tries > 0 => ("Waiting", "job-waiting"), ("refused", _) => ("Not added", "job-failed"), ("failed", _) => ("Failed", "job-failed"), ("claimed", _) => ("Claimed", "job-done"), (_, Some("published")) => ("Public", "job-done"), (_, Some("review")) => ("In review", "job-running"), (_, Some(_)) => ("Taken down", "job-failed"), _ => ("Deleted", "job-failed") };
+    html! {
+        (head("Added by Fetch", "Open plugins that others need, with their new versions. Each stays here until its author claims it.", html! {}))
+        @if admin { div.admin-cards {
+            section.admin-card { h2 { "Add one" } p { "A plugin on Modrinth, or a repository on GitHub with releases. Its license has to let us share the file." }
+                form.stack method="post" action="/admin/mirrors" { (field("Link", "link", "", html! { input id="link" name="link" required maxlength="300" placeholder="https://modrinth.com/plugin/..." autocapitalize="none" spellcheck="false"; })) button.btn.primary type="submit" { "Add" } } }
+            section.admin-card { h2 { "The popular ones" } p { "Vault, PlaceholderAPI, LuckPerms and " (crate::mirrors::POPULAR.len() - 3) " more that other plugins ask for. The ones that are in the list already are skipped." }
+                form method="post" action="/admin/mirrors" { button.btn name="do" value="popular" type="submit" { "Add them" } } }
+        } }
+        @if list.is_empty() { p.muted { "Nothing here." } }
+        @else { div.table-wrap { table.admin-table { thead { tr { th { "Project" } th { "From" } th { "State" } th { "Last look" } } }
+            tbody { @for m in list { @let (label, tag) = word(m); tr {
+                td { @if let (Some(t), Some(id)) = (&m.title, &m.project_id) { a.strong href={ "/moderation/" (id) } { (t) } } @else { b { (m.r#ref) } } @if !m.note.is_empty() { p.muted { (m.note) } } }
+                td { a href=(if m.source == "github" { format!("https://github.com/{}", m.r#ref) } else { format!("https://modrinth.com/plugin/{}", m.r#ref) }) rel="noopener" { (if m.source == "github" { "GitHub" } else { "Modrinth" }) } }
+                td { span.tag.{ (tag) } { (label) } @if admin && matches!(m.status.as_str(), "refused" | "failed") { form method="post" action={ "/admin/mirrors/" (m.id) } { button.btn.small type="submit" { "Try again" } } } }
+                td { @if m.checked_at > 0 { (when(m.checked_at)) } @else { "Not yet" } }
+            } } }
         } } }
     }
 }

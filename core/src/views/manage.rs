@@ -211,6 +211,21 @@ fn needs(v: &Version, to: &str, base: &str) -> Markup {
     } } }
 }
 
+/// How an author shows that a project Fetch added is theirs.
+#[inline(never)]
+pub fn claim(p: &Project, repo: &str, code: &str, github: bool) -> Markup {
+    let to = format!("/claim/{}", p.id);
+    html! { div.wrap.slim { h1 { "Claim " (p.title) }
+        p { "Show that you run " a href={ "https://github.com/" (repo) } rel="noopener" { "github.com/" (repo) } ", and the project moves to your account with its versions and downloads. After that only you change it, and you can delete it too." }
+        @if github { section { h2 { "With your GitHub account" } p { "For the owner of the repository, and its admins and maintainers. We ask GitHub who you are, and nothing else." } form method="post" action={ (to) "/github" } { button.btn.primary type="submit" { (i("code")) "Check with GitHub" } } } }
+        section { h2 { "With a file" } p { "Add a file called " code { "fetch.txt" } " to the main branch, or to its .github folder, with this in it:" }
+            pre.code tabindex="0" { (code) }
+            form method="post" action=(to) { button.btn.{ (if github { "ghost" } else { "primary" }) } type="submit" { "I added it, check now" } }
+            p.muted { "GitHub can take five minutes to show a new file. You can delete it once the project is yours." } }
+        p.muted { "Not yours, but it shouldn't be here? Report it on " a href=(p.url()) { "its page" } "." }
+    } }
+}
+
 #[inline(never)]
 pub fn new_project(kind: Option<Kind>, orgs: &[Org], org: &str) -> Markup {
     html! { div.wrap.slim { h1 { "New project" }

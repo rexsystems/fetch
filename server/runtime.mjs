@@ -18,7 +18,8 @@ export function settings() {
   return b;
 }
 
-export function open({ host = "127.0.0.1", port = 0 } = {}) {
+// `more` is for the tests, which stand in for the sites Fetch talks to.
+export function open({ host = "127.0.0.1", port = 0, more = {} } = {}) {
   mkdirSync(data, { recursive: true });
   const o = options, dir = resolve(root, o.main, "..");
   // Written in Miniflare's older, flat form, which it still takes through convertV4MiniflareOptions.
@@ -35,6 +36,7 @@ export function open({ host = "127.0.0.1", port = 0 } = {}) {
       compatibilityDate: o.compatibilityDate, compatibilityFlags: o.compatibilityFlags,
       bindings: settings(), r2Buckets: o.r2Buckets, d1Databases: o.d1Databases, durableObjects: o.durableObjects, ratelimits: o.ratelimits,
       assets: o.assets && { ...o.assets, directory: resolve(root, o.assets.directory) },
+      ...more,
     }],
   }));
 }

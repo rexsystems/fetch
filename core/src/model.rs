@@ -26,6 +26,8 @@ pub struct Project {
     #[serde(default)] pub boss: i64, #[serde(default)] pub owner_org: i64, #[serde(default)] pub sync: String,
     /// Where a mod has to be installed. Empty when the author hasn't said.
     #[serde(default)] pub side: String,
+    /// Who made it and the page it comes from, when Fetch brought it here and nobody claimed it yet.
+    #[serde(default)] pub made_by: String, #[serde(default)] pub mirror: String,
 }
 impl Project {
     pub fn url(&self) -> String { format!("/{}/{}", self.kind.id(), self.slug) }
@@ -120,6 +122,12 @@ impl Org { pub fn boss(&self) -> bool { self.role == "owner" } }
 #[derive(Debug, Clone, Deserialize)] pub struct Note { pub kind: String, pub title: String, pub body: String, pub url: String, pub seen: i64, pub created_at: i64 }
 #[derive(Debug, Clone, Deserialize)] pub struct Collection { pub id: String, pub owner_id: String, pub owner: String, pub name: String, pub about: String, pub public: i64, pub items: i64, #[serde(default)] pub holds: i64 }
 #[derive(Debug, Clone, Deserialize)] pub struct Job { pub id: String, pub user_id: String, pub repo: String, pub kind: Kind, pub ai: Option<String>, pub categories: String, pub publish: i64, pub status: String, pub note: String, pub tries: i64, pub project_id: Option<String> }
+/// A project Fetch brings here itself, and where from.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Mirror {
+    pub id: String, pub source: String, pub r#ref: String, #[serde(default)] pub ext_id: String, #[serde(default)] pub repo: String, pub project_id: Option<String>, pub status: String, #[serde(default)] pub note: String, #[serde(default)] pub seen: String, pub tries: i64, pub checked_at: i64,
+    #[serde(default)] pub title: Option<String>, #[serde(default)] pub slug: Option<String>, #[serde(default)] pub kind: Option<Kind>, #[serde(default)] pub project_status: Option<String>,
+}
 #[derive(Debug, Clone, Deserialize)] pub struct Key { pub id: String, pub name: String, pub hint: String, pub scopes: String, pub created_at: i64, pub last_used_at: Option<i64>, pub expires_at: Option<i64> }
 #[derive(Debug, Clone, Deserialize)] pub struct App { pub id: String, pub name: String, pub created_at: i64 }
 #[derive(Debug, Clone, Deserialize)] pub struct Session { pub id: String, pub agent: String, pub created_at: i64, #[serde(default)] pub here: i64 }

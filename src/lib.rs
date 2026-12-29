@@ -9,6 +9,7 @@ mod heavy;
 mod logins;
 mod mail;
 mod mcp;
+mod mirrors;
 mod oauth;
 mod orgs;
 mod projects;
@@ -37,5 +38,6 @@ async fn scheduled(e: ScheduledEvent, env: Env, _: ScheduleContext) {
     log("trends", projects::trends(&c).await);
     log("hashes", projects::missing_hashes(&c).await);
     log("names", depends::work(&c).await);
+    for _ in 0..2 { match c.ask::<bool>("mirror", "mirror", &"").await { Ok(true) => {} Ok(false) => break, r => { log("mirrors", r.map(|_| ())); break } } }
     log("suspensions", admin::lift_ended(&c).await);
 }

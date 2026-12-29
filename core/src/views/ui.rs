@@ -82,7 +82,7 @@ pub fn project_row(p: &Project, r: Row) -> Markup {
         div.row-main {
             @if r.h2 { h2 { (title) } } @else { h3 { (title) } }
             @let by = r.whose != p.owner_id;
-            p.by { @if r.show_kind || !by { (icon(p.kind.id(), 20)) @if by { span.sr { (p.kind.one()) " " } } @else { (p.kind.one()) } } @if by { "by " a href={ "/user/" (p.owner) } { (p.owner) } } }
+            p.by { @if r.show_kind || !by { (icon(p.kind.id(), 20)) @if by { span.sr { (p.kind.one()) " " } } @else { (p.kind.one()) } } @if by { "by " @if p.mirror.is_empty() { a href={ "/user/" (p.owner) } { (p.owner) } } @else { (p.made_by) } } }
             p.sum { (p.summary) }
             div.tags {
                 (ai_tag(p)) (side_tag(p))

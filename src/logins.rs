@@ -31,7 +31,16 @@ pub fn start(c: &Core, id: &str, state: &str) -> Res<String> {
 }
 
 /// The account they came back with: a number that never changes, and a name that can.
-pub struct Who { pub provider: &'static str, pub account: String, pub name: String }
+/// The token is only for asking what they came for, and is gone after the request.
+pub struct Who { pub provider: &'static str, pub account: String, pub name: String, token: String }
+/// True when a GitHub account owns a repository, or is an admin or maintainer of it.
+pub async fn runs(w: &Who, repo: &str) -> Res<bool> {
+    if w.provider != "github" { return Ok(false) }
+    let mut r = get(&format!("https://api.github.com/repos/{repo}"), &[("Authorization", &format!("Bearer {}", w.token)), ("Accept", "application/vnd.github+json")]).await?;
+    if r.status_code() != 200 { return stop(400, format!("GitHub didn't show us {repo}. Put the code in a file instead.")) }
+    let v: Value = r.json().await?;
+    Ok(v["owner"]["id"].as_u64().is_some_and(|n| n.to_string() == w.account) || v["permissions"]["admin"] == true || v["permissions"]["maintain"] == true)
+}
 pub async fn who(c: &Core, id: &str, code: &str, state: &str) -> Res<Who> {
     let id = ready(c, id)?;
     let label = provider(id);
@@ -45,7 +54,7 @@ pub async fn who(c: &Core, id: &str, code: &str, state: &str) -> Res<Who> {
     init.with_method(Method::Post).with_headers(h).with_redirect(RequestRedirect::Manual).with_body(Some(form.into()));
     let mut r = Fetch::Request(Request::new_with_init(token_at, &init)?).send().await?;
     let v: Value = r.json().await.unwrap_or(Value::Null);
-    let Some(token) = v["access_token"].as_str() else {
+    let Some(token) = v["access_token"].as_str().map(str::to_string) else {
         console_warn!("{id} login: HTTP {} {}", r.status_code(), v["error"]); // the reason, never the code or the secret
         return stop(400, format!("{label} didn't confirm that login. Try again."));
     };
@@ -54,7 +63,7 @@ pub async fn who(c: &Core, id: &str, code: &str, state: &str) -> Res<Who> {
     let account = v["id"].as_str().map(str::to_string).or_else(|| v["id"].as_u64().map(|n| n.to_string())).unwrap_or_default();
     let name = v[if id == "github" { "login" } else { "username" }].as_str().unwrap_or("");
     if account.is_empty() || account.len() > 30 || !account.bytes().all(|b| b.is_ascii_digit()) { return stop(400, format!("{label} didn't say who you are. Try again.")) }
-    Ok(Who { provider: id, account, name: cut(name, 60).into() })
+    Ok(Who { provider: id, account, name: cut(name, 60).into(), token })
 }
 
 pub enum Found { In(LogIn), New { ticket: String, name: String } }
