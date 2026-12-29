@@ -82,9 +82,8 @@ async fn finish(c: &Core, m: &Mirror, u: &User, p: &Project, repo: &str, page: &
 async fn from_github(c: &Core, m: &Mirror) -> Res<String> {
     let u = keeper(c).await?;
     clear(c, m, &u).await?;
-    let license = github_text(&format!("https://raw.githubusercontent.com/{}/HEAD/LICENSE", m.r#ref)).await?;
-    let license = match license { Some(t) => Some(t), None => github_text(&format!("https://raw.githubusercontent.com/{}/HEAD/LICENSE.txt", m.r#ref)).await? };
-    let license = readme::license(&license.unwrap_or_default());
+    let mut license = "ARR";
+    for name in ["LICENSE", "LICENSE.txt", "license.txt", "LICENSE.md"] { if let Some(t) = github_text(&format!("https://raw.githubusercontent.com/{}/HEAD/{name}", m.r#ref)).await? { license = readme::license(&t); break } }
     check_license(license)?;
     let (id, _) = remote::import_repo(c, &u, &Job { id: m.id.clone(), user_id: u.id.clone(), repo: m.r#ref.clone(), kind: Kind::Plugin, ai: None, categories: "[]".into(), publish: 0, status: String::new(), note: String::new(), tries: 1, project_id: None }).await?;
     c.batch(vec![q!(c, "UPDATE mirrors SET project_id = ? WHERE id = ?", &id, &m.id), q!(c, "UPDATE projects SET license = ? WHERE id = ?", license, &id)]).await?;
@@ -111,7 +110,7 @@ async fn from_modrinth(c: &Core, m: &Mirror) -> Res<String> {
     let link = |l: &Option<String>| l.clone().filter(|l| l.starts_with("https://") && l.len() < 300 && !l.contains(|c: char| c.is_whitespace() || "\"'<>".contains(c))).unwrap_or_default();
     let mut cats: Vec<String> = s.categories.iter().filter_map(|x| mr_category(kind, x)).collect();
     cats.sort(); cats.dedup(); cats.truncate(4);
-    let p = create_project(c, &u, NewProject { r#type: kind, slug: None, page: ProjectPatch {
+    let p = create_project(c, &u, NewProject { r#type: kind, slug: Some(m.r#ref.clone()), page: ProjectPatch {
         title: Some(cut(&s.title, 64).into()), summary: Some(format!("{:.<10}", cut(&s.description, 200))), body: Some(body), categories: Some(cats), license: Some(license.into()),
         links: Some(Links { source: format!("https://github.com/{repo}"), issues: link(&s.issues_url), wiki: link(&s.wiki_url), discord: link(&s.discord_url) }), ai: Some("none".into()), ai_note: None, side: None,
     } }, Via::Import).await?;

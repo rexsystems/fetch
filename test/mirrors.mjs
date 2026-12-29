@@ -59,7 +59,7 @@ const outbound = async (req) => {
   }
   return text("", 404);
 };
-repoFiles.set("/MilkBowl/Vault/HEAD/LICENSE", "GNU LESSER GENERAL PUBLIC LICENSE Version 3, 29 June 2007");
+repoFiles.set("/MilkBowl/Vault/HEAD/license.txt", "GNU LESSER GENERAL PUBLIC LICENSE Version 3, 29 June 2007");
 repoFiles.set("/MilkBowl/Vault/HEAD/README.md", "# Vault\n\nA permissions, chat and economy API to give plugins easy hooks into these systems. For Bukkit, Spigot and Paper servers.");
 
 const mf = open({ port: PORT, more: { outboundService: outbound } });
@@ -98,6 +98,7 @@ try {
   const lp = await api(`/project/${m.project_id}`);
   ok(lp.mirror?.made_by === "LuckPerms" && lp.mirror.url === "https://modrinth.com/plugin/LPLPLPLP" && lp.ai === null && lp.license === "MIT" && lp.author === "Fetch", "it says who made it and where it's from", JSON.stringify(lp));
   ok(!lp.description.includes("The author's own long text") && lp.description.includes("not by us"), "with our words, not a copy of the author's page");
+  ok(lp.slug === "luckperms", "at the address people know", lp.slug);
   const vs = await api(`/project/${m.project_id}/versions`);
   ok(vs.length === 3 && new Set(vs.map((v) => v.number)).size === 3 && ["paper", "bungeecord", "velocity"].every((l) => vs.some((v) => v.loaders.includes(l))), "a version for every loader, also when they share a number", JSON.stringify(vs.map((v) => [v.number, v.loaders])));
   const vault = await mirror("MilkBowl/Vault");
